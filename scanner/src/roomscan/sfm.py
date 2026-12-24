@@ -130,7 +130,7 @@ def solve(frame_set: FrameSet, work_dir: Path, loop: bool, focal_factor: float =
     import pycolmap
 
     pycolmap.logging.minloglevel = 2  # errors only; COLMAP is very chatty
-    pycolmap.set_random_seed(0)  # same video in, same scan out
+    pycolmap.set_random_seed(0)  # repeatable runs (to within a few points; matching is multi-threaded)
 
     work_dir = Path(work_dir)
     if work_dir.exists():
