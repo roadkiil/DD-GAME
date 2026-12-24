@@ -109,6 +109,7 @@ def build_report(
         return None if value is None else float(value * k)
 
     drift_block = {
+        "ends_placed": bool(drift.ends_placed),
         "units": units,
         "drift": length(drift.drift),
         "end_start_offset": length(drift.end_start_offset),
@@ -165,7 +166,8 @@ def build_report(
         {"name": "drift", "value": drift_value, "mark": "n/a", "threshold": NO_THRESHOLD},
         {
             "name": "end-to-start offset",
-            "value": f"{drift_block['end_start_offset']:.1f} {unit} between the first and last camera positions",
+            "value": f"{drift_block['end_start_offset']:.1f} {unit} between the first and last "
+            + ("camera positions" if drift.ends_placed else "placed frames (not the video's own first and last)"),
             "mark": "n/a",
             "threshold": NO_THRESHOLD,
         },
@@ -255,6 +257,12 @@ def render_text(report: dict) -> str:
     if scale["basis"]:
         a, b = scale["basis"]
         lines += ["", f"Scale was set from the tape distance between markers {a} and {b}."]
+    for q in scale.get("marker_quality", []):
+        n = q["outlier_frames"]
+        ignored = f" ({n} disagreeing frame{'s' if n != 1 else ''} ignored)" if n else ""
+        lines.append(
+            f"  marker {q['id']}: located from {q['frames']} frames{ignored}, fit error {q['residual_px']:.2f} px"
+        )
 
     cov = report["coverage"]
     lines += ["", f"Coverage: {cov['filmed_fraction'] * 100:.0f}% of all directions from the camera path were filmed."]
@@ -279,6 +287,11 @@ def render_text(report: dict) -> str:
         not_checked.append("marker edge length: no --edge measurement was given")
     if report["drift"]["drift"] is None:
         not_checked.append(report["drift"]["note"])
+    if not report["drift"].get("ends_placed", True):
+        not_checked.append(
+            "the video's own first or last frame was not placed by the solver, so the end-to-start offset "
+            "and the words 'starting view' refer to the first and last frames that were placed"
+        )
     lines += ["", "Not checked"]
     lines += [f"  - {line}" for line in not_checked] or ["  - nothing: every check ran"]
     lines += ["", f"Drift detail: {report['drift']['note']}"] if report["drift"]["drift"] is not None else []

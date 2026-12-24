@@ -58,10 +58,13 @@ def test_precomputed_run_matches_the_command_line_outputs(tmp_path, scene_full):
 def test_scan_partial_scene_reports_gap_and_unfilmed_wall(tmp_path, scene_partial):
     r = run(scene_partial, tmp_path / "scan")
     assert abs(r["drift"]["end_start_offset_cm"] - scene_partial.truth["end_start_gap_cm"]) < 2.0
+    assert r["drift"]["drift"] is None and "did not close" in r["drift"]["note"]
     eye_level_gaps = [b for b in r["coverage"]["not_filmed"] if abs(b["elevation_deg"]) < 15]
     assert eye_level_gaps, "the unfilmed wall should leave eye-level patches in the not-filmed list"
     text = (tmp_path / "scan" / "report.txt").read_text()
     assert "at eye level" in text.split("Not filmed")[1].split("Filmed but few points")[0]
+    assert "did not close" in text.split("Not checked")[1]
+    assert "every check ran" not in text
 
 
 @pytest.mark.slow
@@ -149,3 +152,16 @@ def test_markers_command_writes_three_pages(tmp_path, capsys):
     assert cli.main(["markers", "--out", str(tmp_path)]) == 0
     assert len(list(tmp_path.glob("*.png"))) == 3
     assert "marker_0.png" in capsys.readouterr().out
+
+
+@pytest.mark.slow
+def test_frame_that_cannot_be_read_back_is_a_reported_failure(tmp_path, scene_full, monkeypatch):
+    from roomscan import markers
+
+    def broken(*_a, **_k):
+        raise markers.FrameReadError("could not read frame 000003.jpg back from disk")
+
+    monkeypatch.setattr(markers, "find_markers", broken)
+    r = run(scene_full, tmp_path / "scan")
+    assert r["status"] == "failed" and "000003.jpg" in r["failure"]
+    assert sorted(p.name for p in (tmp_path / "scan").iterdir()) == ["report.json", "report.txt"]

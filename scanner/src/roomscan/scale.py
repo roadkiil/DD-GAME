@@ -43,6 +43,7 @@ class ScaleResult:
     unused: list[dict] = field(default_factory=list)
     markers_found: list[int] = field(default_factory=list)
     markers_rejected: dict[int, int] = field(default_factory=dict)
+    marker_quality: list[dict] = field(default_factory=list)  # how well each marker was located
 
 
 def _why_missing(ids: list[int], seen: dict[int, int]) -> str:
@@ -50,7 +51,8 @@ def _why_missing(ids: list[int], seen: dict[int, int]) -> str:
     for i in ids:
         if seen.get(i, 0) > 0:
             n = seen[i]
-            parts.append(f"marker {i} seen in only {n} frame{'s' if n != 1 else ''}")
+            parts.append(f"marker {i} seen in only {n} frame{'s' if n != 1 else ''}" if n < 3 else
+                         f"marker {i} seen in {n} frames that do not agree on where it is")
         else:
             parts.append(f"marker {i}")
     never = [p for p in parts if "seen" not in p]
@@ -82,6 +84,15 @@ def compute_scale(
         unused=unused,
         markers_found=sorted(found),
         markers_rejected={i: n for i, n in sorted(seen.items()) if i not in found},
+        marker_quality=[
+            {
+                "id": i,
+                "frames": found[i].n_frames,
+                "outlier_frames": found[i].n_outliers,
+                "residual_px": round(float(found[i].residual_px), 3),
+            }
+            for i in sorted(found)
+        ],
     )
     if not usable:
         return result

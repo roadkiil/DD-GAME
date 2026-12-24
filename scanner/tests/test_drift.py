@@ -45,9 +45,9 @@ def test_open_solve_in_another_frame_and_scale_gives_same_drift():
     bent = c.copy()
     bent[:, 2] += 4.0 * np.clip((np.arange(30) - 10) / 19.0, 0, 1)
     R = geometry.rotation_to_z_up(np.array([0.6, 0.0, 0.8]))
-    moved = geometry.apply_similarity(bent, 0.37, R, np.array([5.0, -3.0, 9.0]))
+    moved = path_solve(bent).transformed(0.37, R, np.array([5.0, -3.0, 9.0]))
     a = drift.measure_drift(path_solve(c), path_solve(bent))
-    b = drift.measure_drift(path_solve(c), path_solve(moved))
+    b = drift.measure_drift(path_solve(c), moved)
     assert abs(a.drift - b.drift) < 1e-6
 
 
@@ -88,4 +88,46 @@ def test_closed_loop_scene_offset_near_zero_and_drift_small(scene_full, scene_fu
 def test_open_path_scene_offset_matches_true_gap(scene_partial, scene_partial_cm):
     r = drift.measure_drift(scene_partial_cm, scene_partial.open)
     assert abs(r.end_start_offset - scene_partial.truth["end_start_gap_cm"]) < 2.0
-    assert r.drift is not None and r.drift < 5.0
+
+
+@pytest.mark.slow
+def test_drift_is_not_measured_when_the_loop_never_closed(scene_partial, scene_partial_cm):
+    # the walk did not return to its start, so the "closed" solve is no different from the open
+    # one and comparing them would always give a reassuring zero
+    assert scene_partial.closed.loop_links == 0
+    r = drift.measure_drift(scene_partial_cm, scene_partial.open)
+    assert r.drift is None and r.drift_pct_of_path is None
+    assert "did not close" in r.note
+
+
+@pytest.mark.slow
+def test_closed_loop_scene_has_loop_links(scene_full):
+    assert scene_full.closed.loop_links >= drift.MIN_LOOP_LINKS
+
+
+def test_few_loop_links_means_drift_is_not_measured():
+    closed = path_solve(circle())
+    closed.loop_links = 3
+    r = drift.measure_drift(closed, path_solve(circle()))
+    assert r.drift is None and "did not close" in r.note
+
+
+def test_straight_start_does_not_invent_drift():
+    # a rectangular walk: the first third is a straight line, which leaves the
+    # roll of a centres-only alignment undetermined
+    leg = np.linspace(0, 300, 16)
+    c = np.concatenate([
+        np.stack([leg, 0 * leg, 0 * leg], 1), np.stack([300 + 0 * leg, leg, 0 * leg], 1)[1:],
+        np.stack([300 - leg, 300 + 0 * leg, 0 * leg], 1)[1:], np.stack([0 * leg, 300 - leg, 0 * leg], 1)[1:-1],
+    ])
+    for seed in range(5):
+        noisy = c + np.random.default_rng(seed).normal(scale=0.2, size=c.shape)
+        r = drift.measure_drift(path_solve(c), path_solve(noisy))
+        assert r.drift < 3.0, f"seed {seed}: {r.drift:.1f}"
+
+
+def test_offset_says_when_the_videos_own_ends_were_not_placed():
+    s = path_solve(circle())
+    assert drift.measure_drift(s, s).ends_placed is True
+    s.names = s.names[2:-1]
+    assert drift.measure_drift(s, None).ends_placed is False

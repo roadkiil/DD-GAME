@@ -8,7 +8,8 @@ def marker(marker_id, centre, edge=1.8, n_frames=5):
     c = np.array(centre, dtype=float)
     h = edge / 2
     corners = c + np.array([[-h, -h, 0], [h, -h, 0], [h, h, 0], [-h, h, 0]])
-    return markers.Marker(id=marker_id, corners=corners, centre=c, edge=edge, n_frames=n_frames)
+    return markers.Marker(id=marker_id, corners=corners, centre=c, edge=edge, n_frames=n_frames,
+                          n_outliers=1 if marker_id == 2 else 0, residual_px=0.4)
 
 
 # three markers in solve units; one solve unit is 10 cm
@@ -95,3 +96,12 @@ def test_wrong_scale_would_be_caught(scene_full):
     r = scale.compute_scale(found, seen, d, edge_cm=None)
     wrong = next(c for c in r.checks if tuple(c["pair"]) == shortest)
     assert -5.5 < wrong["error_pct"] < -4.0
+
+
+def test_marker_quality_is_reported():
+    r = scale.compute_scale(FOUND, SEEN, {(0, 1): 300.0, (0, 2): 400.0}, None)
+    assert r.marker_quality == [
+        {"id": 0, "frames": 5, "outlier_frames": 0, "residual_px": 0.4},
+        {"id": 1, "frames": 5, "outlier_frames": 0, "residual_px": 0.4},
+        {"id": 2, "frames": 5, "outlier_frames": 1, "residual_px": 0.4},
+    ]

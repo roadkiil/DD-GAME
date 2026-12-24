@@ -41,6 +41,14 @@ Check it worked: `roomscan --version`
 
 No graphics card is needed. Nothing is uploaded; everything runs on your PC.
 
+On Windows, keep the video and the output folder in a path made of plain
+English letters and digits (for example `C:\scans\living-room`). Roomscan's
+own file handling copes with other characters, but the camera-solving library
+it relies on has not been tested with them.
+
+Tested with pycolmap 4.2.1, OpenCV 5.1.0 and numpy 2.5.5 on Python 3.13.
+Other versions may work; these are the ones the tests ran on.
+
 ## 1. Print and place the markers
 
 ```
@@ -71,7 +79,9 @@ it, which is where the accuracy figure comes from.
   frame filled by a bare wall is where scans break.
 - Let each marker stay in view for a few seconds while you keep moving.
 - Tilt up and down on a second pass if you want the floor and ceiling.
-- End standing where you started, looking the same way.
+- End standing where you started, looking the same way, and hold that view
+  for a second or two. If the end does not show the same view as the start,
+  the scan still works but drift cannot be measured, and the report says so.
 - One to two minutes for a room is plenty.
 
 ## 3. Run the scan
@@ -122,7 +132,12 @@ In the output folder:
   noisy and has no pass mark.
 - **drift:** the scan is solved a second time with the loop not allowed to
   close. Drift is how far the end of that path lands from where the normal
-  solve puts it. A normal solve hides this by snapping the loop shut.
+  solve puts it. A normal solve hides this by snapping the loop shut. If
+  your walk did not end on the starting view there is no loop, and drift is
+  listed under "Not checked" instead of being given a number.
+- **marker N: located from K frames, fit error X px:** how well each marker
+  was pinned down. Frames that disagreed with the rest are ignored and
+  counted. A fit error of a pixel or two is fine.
 - **end-to-start offset:** how closely you returned the phone to its
   starting spot. This is about your walk, not the scan's accuracy.
 - **Not filmed:** directions the camera never pointed. Film them to fix it.

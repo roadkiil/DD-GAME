@@ -24,9 +24,12 @@ def toy_inputs(tmp_path, scale_result=None, drift_result=None, n_models=1, place
                     {"pair": [1, 2], "measured_cm": 100.0, "computed_cm": 96.5, "error_cm": -3.5, "error_pct": -3.5}],
             edge_checks=[{"id": 0, "measured_cm": 18.0, "computed_cm": 17.7, "error_pct": -1.67}],
             markers_found=[0, 1, 2],
+            marker_quality=[{"id": 0, "frames": 12, "outlier_frames": 1, "residual_px": 0.42}],
         )
     if drift_result is None:
         drift_result = drift.DriftResult(drift=0.06, end_start_offset=0.5, path_length=40.0, drift_pct_of_path=0.15, note="compared over 10 frames")
+    if placed < 10:
+        drift_result.ends_placed = False
     return dict(
         video_name="room.mp4", options={"fps": 3.0}, dists={(0, 1): 260.0, (0, 2): 371.0, (1, 2): 100.0}, edge_cm=18.0,
         frame_set=frames.FrameSet(tmp_path, names, candidates=12, dropped_blurry=2, video_fps=30.0, size=(640, 480)),
@@ -126,3 +129,15 @@ def test_failure_report(tmp_path):
     assert r["status"] == "failed" and r["failure"] == "COLMAP found no camera positions"
     text = report.render_text(json.loads(json.dumps(r)))
     assert "COULD NOT RECONSTRUCT" in text and "COLMAP found no camera positions" in text
+
+
+def test_text_lists_marker_quality(tmp_path):
+    text = report.render_text(report.build_report(**toy_inputs(tmp_path)))
+    assert "marker 0: located from 12 frames (1 disagreeing frame ignored), fit error 0.42 px" in text
+
+
+def test_text_says_when_the_videos_ends_were_not_placed(tmp_path):
+    r = report.build_report(**toy_inputs(tmp_path, placed=6))
+    offset = next(c for c in r["checks"] if c["name"] == "end-to-start offset")
+    assert "first and last placed frames" in offset["value"]
+    assert "the video's own first or last frame was not placed" in report.render_text(r)

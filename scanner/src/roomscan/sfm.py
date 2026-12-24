@@ -20,6 +20,7 @@ import numpy as np
 from .frames import FrameSet
 
 MIN_REGISTERED = 5
+LOOP_SPAN = 10  # how many frames at each end of the video may be matched to close the loop
 # Starting guess for the lens: focal length as a multiple of the frame's long
 # side. COLMAP's own default is 1.2 (a narrow lens). A phone's main camera is
 # nearer 0.75 to 0.8, and starting from 1.2 made the solve fail or fragment in
@@ -36,7 +37,7 @@ def make_pairs(
     loop: bool,
     window: int = 8,
     far: tuple[int, ...] = (16, 32),
-    loop_span: int = 10,
+    loop_span: int = LOOP_SPAN,
 ) -> list[tuple[int, int]]:
     """Frame index pairs to match. Always near-in-time pairs; with loop=True,
     also every pair between the first and last loop_span frames."""
@@ -70,6 +71,9 @@ class Solve:
     reproj_error: float  # mean, in pixels
     n_models: int  # how many disconnected models COLMAP produced
     model_dir: Path | None  # COLMAP's own files for this model (its original frame and units)
+    # How many 3D points were tracked in both the start and the end of the video.
+    # Zero means the loop never closed. None means not known (an open solve).
+    loop_links: int | None = None
 
     def _camera(self):
         import pycolmap
@@ -97,6 +101,32 @@ class Solve:
         if ahead.any():
             px[ahead] = np.asarray(self._camera().img_from_cam(cam[ahead]), dtype=float).reshape(-1, 2)
         return px, depth
+
+    def sees(self, world: np.ndarray, name: str) -> np.ndarray:
+        """Which world points (N, 3) fall inside frame `name`'s picture.
+
+        Being in front of the camera with a pixel position inside the image is
+        not enough: a strongly distorting lens model can fold a point from far
+        outside the view back into the image. Mapping the pixel back must give
+        the direction the point really lies in.
+        """
+        world = np.asarray(world, dtype=float).reshape(-1, 3)
+        px, depth = self.project(world, name)
+        with np.errstate(invalid="ignore"):
+            inside = (
+                (depth > 0)
+                & (px[:, 0] >= 0) & (px[:, 0] <= self.width)
+                & (px[:, 1] >= 0) & (px[:, 1] <= self.height)
+            )
+        if inside.any():
+            T = self.cam_from_world[name]
+            cam = world[inside] @ T[:, :3].T + T[:, 3]
+            true_dir = cam[:, :2] / cam[:, 2:3]
+            back = self.normalize(px[inside])
+            inside[np.flatnonzero(inside)] = np.linalg.norm(back - true_dir, axis=1) < 1e-3 * (
+                1.0 + np.linalg.norm(true_dir, axis=1)
+            )
+        return inside
 
     def transformed(self, s: float, R: np.ndarray, t: np.ndarray) -> "Solve":
         """The same solve expressed in a new world frame, X' = s R X + t."""
@@ -183,9 +213,11 @@ def solve(frame_set: FrameSet, work_dir: Path, loop: bool, focal_factor: float =
         )
 
     cam_from_world, centres, camera = {}, {}, None
-    for image in rec.images.values():
+    id_to_name = {}
+    for image_id, image in rec.images.items():
         if not image.has_pose:
             continue
+        id_to_name[image_id] = image.name
         cam_from_world[image.name] = np.asarray(image.cam_from_world().matrix(), dtype=float)
         centres[image.name] = np.asarray(image.projection_center(), dtype=float)
         camera = rec.cameras[image.camera_id]
@@ -193,7 +225,18 @@ def solve(frame_set: FrameSet, work_dir: Path, loop: bool, focal_factor: float =
     points = np.array([p.xyz for p in rec.points3D.values()], dtype=float).reshape(-1, 3)
     colors = np.array([p.color for p in rec.points3D.values()], dtype=np.uint8).reshape(-1, 3)
 
+    loop_links = None
+    if loop:
+        span = max(1, min(LOOP_SPAN, len(names) // 3))
+        head, tail = set(names[:span]), set(names[-span:])
+        loop_links = 0
+        for point in rec.points3D.values():
+            seen_in = {id_to_name.get(e.image_id) for e in point.track.elements}
+            if seen_in & head and seen_in & tail:
+                loop_links += 1
+
     return Solve(
+        loop_links=loop_links,
         all_names=names,
         names=[n for n in names if n in cam_from_world],
         cam_from_world=cam_from_world,

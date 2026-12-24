@@ -85,7 +85,7 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
     images = out / "colmap" / "images"
 
     def write_reports(rep: dict) -> None:
-        (out / "report.json").write_text(json.dumps(rep, indent=2))
+        (out / "report.json").write_text(json.dumps(rep, indent=2))  # ASCII-only, safe in any locale
         (out / "report.txt").write_text(report.render_text(rep))
 
     def fail(message: str, frame_set) -> dict:
@@ -125,7 +125,10 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
 
     # 3. markers and scale
     log("[3/6] Looking for markers ...")
-    found, seen = markers_mod.find_markers(closed, images)
+    try:
+        found, seen = markers_mod.find_markers(closed, images)
+    except markers_mod.FrameReadError as exc:
+        return fail(str(exc), frame_set)
     scale = scale_mod.compute_scale(found, seen, opts.dists, opts.edge_cm)
     log(f"      markers located: {sorted(found) or 'none'}; scale: {scale.status}")
 

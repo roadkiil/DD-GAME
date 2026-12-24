@@ -164,13 +164,7 @@ def measure_coverage(
     seeing = np.zeros(len(centres), dtype=int)
     if len(solve.points):  # with no points at all, nothing counts as filmed
         for name in solve.names:
-            px, depth = solve.project(centres, name)
-            with np.errstate(invalid="ignore"):
-                seeing += (
-                    (depth > 0)
-                    & (px[:, 0] >= 0) & (px[:, 0] <= solve.width)
-                    & (px[:, 1] >= 0) & (px[:, 1] <= solve.height)
-                )
+            seeing += solve.sees(centres, name)
 
     n_points = np.array([counts[i] for i in index_list])
     filmed = (seeing >= min_frames) | (n_points >= MIN_POINTS_FOR_RANGE)

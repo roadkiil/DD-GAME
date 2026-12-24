@@ -27,6 +27,21 @@ class FrameSet:
     size: tuple[int, int]
 
 
+def _write_jpeg(path: Path, frame: np.ndarray) -> None:
+    """Save a frame, and fail loudly if it could not be saved.
+
+    Encoding in memory and writing the bytes ourselves works for folder names
+    with non-English letters on Windows, where cv2.imwrite silently fails.
+    """
+    ok, data = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    if not ok:
+        raise VideoError(f"could not encode a frame for {path.name}")
+    try:
+        data.tofile(str(path))
+    except OSError as exc:
+        raise VideoError(f"could not write frames into {path.parent}: {exc}") from None
+
+
 def _sharpness(frame: np.ndarray) -> float:
     return float(cv2.Laplacian(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_64F).var())
 
@@ -74,7 +89,7 @@ def extract_frames(
         sharp = _sharpness(frame)
         if sharp > best.get(window, -1.0):
             best[window] = sharp
-            cv2.imwrite(str(out_dir / f"w{window:07d}.jpg"), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
+            _write_jpeg(out_dir / f"w{window:07d}.jpg", frame)
         index += 1
     cap.release()
 

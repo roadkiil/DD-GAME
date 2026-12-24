@@ -142,3 +142,19 @@ def test_summary_collapses_a_height_missing_on_all_four_sides():
 def test_summary_does_not_collapse_three_sides():
     lines = coverage.summarise([_bin(az, 75) for az in (0, 90, 180)])
     assert len(lines) == 3 and not any("every direction" in line for line in lines)
+
+
+def test_lens_distortion_does_not_turn_unfilmed_into_filmed():
+    # with a strongly barrel-distorted lens, projecting a far off-axis point can fold
+    # it back inside the image; such a point was never really seen
+    pts = sphere_points()
+    pts = pts[np.abs(pts[:, 2]) < 200.0 * np.sin(np.radians(35))]
+    plain = ring_solve(range(0, 360, 10), pts)
+    bent = ring_solve(range(0, 360, 10), pts)
+    bent.camera_model, bent.camera_params = "SIMPLE_RADIAL", [F, W / 2, H / 2, -0.10]
+    up = coverage.bin_for_direction(plain, np.array([0.0, 20.0, 200.0]))
+    for s in (plain, bent):
+        r = coverage.measure_coverage(s)
+        assert up in {b.index for b in r.not_filmed}
+        assert up not in {b.index for b in r.few_points}
+    assert len(coverage.measure_coverage(bent).not_filmed) == len(coverage.measure_coverage(plain).not_filmed)
