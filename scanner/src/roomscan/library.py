@@ -5,9 +5,14 @@
     FOLDER/library/<package>/   one folder per scan, kept forever
 
 One pass looks at the inbox, scans whatever has finished arriving, files
-each result (a failure too) as a package, and rebuilds the page. Footage
-stays in the inbox until its scan has finished, so an interrupted pass
-loses nothing: the next pass starts that item again.
+each result (a failure too) as a package, and rebuilds the page.
+
+Filing is done in an order that cannot lose or copy footage. The scan is
+built in a staging folder while the footage stays in the inbox. The finished
+package then takes its final name, and only after that is the footage moved
+into it, by a plain rename. Each step is recorded, so a step that fails (a
+file held open by a sync tool, say) is tried again on the next pass without
+scanning again.
 """
 
 from __future__ import annotations
@@ -26,6 +31,8 @@ STATE_FILE = ".inbox-state.json"
 WATCH_SECONDS = 30.0
 PARTIAL = ".partial"
 NOT_FOOTAGE = "not a video or a folder of photos"
+MAX_ATTEMPTS = 2  # scans started for one item before it is filed as failed
+RENAME_TRIES = 5  # a sync tool can hold a new file open for a moment
 
 
 def _load_state(path: Path) -> dict:
@@ -52,14 +59,18 @@ def _free_path(folder: Path, name: str) -> Path:
     return path
 
 
-def _recover_partials(library: Path, inbox_dir: Path, log) -> None:
+def _recover_partials(library: Path, inbox_dir: Path, keep: set[str], log) -> None:
     """Clear staging folders an interrupted pass left behind.
 
-    Footage only reaches a staging folder in the last moments of filing. If
-    the pass died right then, the footage is put back in the inbox first.
+    A staging folder named in `keep` holds a finished package still waiting
+    for its final name, and is left alone. Footage is never put in a staging
+    folder, but if any is found there it is moved back to the inbox, and a
+    folder that still holds footage is never deleted.
     """
     for partial in sorted(library.glob("*" + PARTIAL)):
         if not partial.is_dir():
+            continue
+        if partial.name[: -len(PARTIAL)] in keep and (partial / "pack.json").is_file():
             continue
         try:
             source = partial / "source"
@@ -68,7 +79,15 @@ def _recover_partials(library: Path, inbox_dir: Path, log) -> None:
                 log(f"Put {stranded.name} back in the inbox: an earlier pass stopped while filing it.")
             shutil.rmtree(partial)
         except OSError as exc:
-            log(f"Could not clear {partial.name} ({exc}). It is left as it is.")
+            log(f"Could not clear {partial.name} ({exc}). It is left as it is, with anything inside it.")
+
+
+def _mark(entry) -> str | None:
+    """The package an item is part-way through being filed as, if its record names one safely."""
+    name = entry.get("filing") if isinstance(entry, dict) else None
+    if not isinstance(name, str) or not name or name.startswith(".") or Path(name).name != name:
+        return None
+    return name
 
 
 def _package_name(library: Path, item: inbox.Item) -> str:
@@ -81,32 +100,43 @@ def _package_name(library: Path, item: inbox.Item) -> str:
     return name
 
 
-def _run_one(item: inbox.Item, staging: Path, log, scan) -> tuple[dict, str | None]:
-    """Scan one item into `staging`. Returns (its report, the failure reason or None)."""
-    reason = None
-    result = None
-    if item.kind == "unknown":
-        reason = NOT_FOOTAGE
-    else:
-        opts = pipeline.ScanOptions(video=item.path, out=staging, dists=dict(item.dists), edge_cm=item.edge_cm)
-        try:
-            result = scan(opts, log=log)
-        except VideoError as exc:
-            reason = str(exc)
-        except Exception as exc:  # one bad item must not stop the others
-            reason = f"unexpected error: {type(exc).__name__}: {exc}"
-    if reason is None:
-        return result, (None if result.get("status") == "ok" else result.get("failure") or "the scan did not finish")
-
-    # nothing usable was written: leave a clean folder holding only a failure report
+def _failure(item: inbox.Item, staging: Path, reason: str) -> dict:
+    """Leave `staging` holding only a failure report, and return that report."""
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
     result = report.failure_report(
         video_name=item.path.name, options={}, dists=item.dists, edge_cm=item.edge_cm, frame_set=None, message=reason
     )
-    (staging / "report.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-    (staging / "report.txt").write_text(report.render_text(result), encoding="utf-8")
-    return result, reason
+    pipeline.write_reports(staging, result)
+    return result
+
+
+def _run_one(item: inbox.Item, staging: Path, log, scan) -> tuple[dict, str | None]:
+    """Scan one item into `staging`. Returns (its report, the failure reason or None)."""
+    if item.kind == "unknown":
+        return _failure(item, staging, NOT_FOOTAGE), NOT_FOOTAGE
+    opts = pipeline.ScanOptions(video=item.path, out=staging, dists=dict(item.dists), edge_cm=item.edge_cm)
+    try:
+        result = scan(opts, log=log)
+    except VideoError as exc:
+        reason = str(exc)
+    except Exception as exc:  # one bad item must not stop the others
+        reason = f"unexpected error: {type(exc).__name__}: {exc}"
+    else:
+        return result, (None if result.get("status") == "ok" else result.get("failure") or "the scan did not finish")
+    return _failure(item, staging, reason), reason
+
+
+def _rename(src: Path, dst: Path, sleep) -> None:
+    """Rename, trying a few times: on Windows a file that is briefly open elsewhere blocks it."""
+    for attempt in range(RENAME_TRIES):
+        try:
+            os.rename(src, dst)
+            return
+        except OSError:
+            if attempt == RENAME_TRIES - 1:
+                raise
+            sleep(1.0)
 
 
 def run_pass(
@@ -115,6 +145,7 @@ def run_pass(
     quiet: float = inbox.QUIET_SECONDS,
     log=print,
     scan=pipeline.run_scan,
+    sleep=time.sleep,
 ) -> dict:
     """Look at the inbox once: scan and file what is ready, then rebuild the page.
 
@@ -126,79 +157,115 @@ def run_pass(
     inbox_dir, library = folder / "inbox", folder / "library"
     inbox_dir.mkdir(parents=True, exist_ok=True)
     library.mkdir(parents=True, exist_ok=True)
-    _recover_partials(library, inbox_dir, log)
-
-    state_path = library / STATE_FILE
-    items, state = inbox.list_items(inbox_dir, _load_state(state_path), now, quiet)
-    _save_state(state_path, state)
 
     def clock() -> float:
         return now + (time.time() - started)
 
-    scanned, failed = [], []
-    waiting = [i for i in items if not i.ready]
-    ready = [i for i in items if i.ready]
-    for position, item in enumerate(ready):
-        # a scan can take many minutes: keep the page true while it runs
-        item.hold = "received, being scanned now"
-        in_view = sorted(waiting + ready[position:], key=lambda i: i.path.name)
-        index_page.write_index(folder, in_view, clock())
-        item.hold = None
-        name = _package_name(library, item)
-        staging = library / (name + PARTIAL)
-        staging.mkdir(parents=True)
-        log(f"Scanning {item.path.name} ...")
-        result, reason = _run_one(item, staging, log, scan)
+    state_path = library / STATE_FILE
+    state = _load_state(state_path)
+    filing = {_mark(e) for e in state.values()} - {None}
+    _recover_partials(library, inbox_dir, filing, log)
 
-        # file it: footage and notes go into the package, then the package takes its final name
-        problems = list(item.problems)
+    scanned, failed = [], []
+    handled: set[str] = set()  # inbox names dealt with in this pass
+    holds: dict[str, str] = {}  # why a handled item is still in the inbox
+    while True:
+        # Look again before every item: footage that arrived during the last scan goes on
+        # the page now, and an item that changed while it waited its turn is not scanned.
+        items, state = inbox.list_items(inbox_dir, state, clock(), quiet)
+        _save_state(state_path, state)
+        for item in items:
+            if item.path.name in holds:
+                item.hold, item.ready = holds[item.path.name], False
+        todo = [i for i in items if i.ready and i.path.name not in handled]
+        if not todo:
+            break
+        item = todo[0]
+        key = item.path.name
+        handled.add(key)
+        entry = state[key]
+
+        name = _mark(entry)
+        staging = library / (name + PARTIAL) if name else None
+        if name and (library / name / "pack.json").is_file():
+            step = "move"  # an earlier pass filed the package but could not move the footage
+        elif name and (staging / "pack.json").is_file():
+            step = "rename"  # an earlier pass finished the package but could not give it its name
+        else:
+            step = "scan"
+            entry.pop("filing", None)
+
         try:
-            (staging / "source").mkdir(exist_ok=True)
-            shutil.move(str(item.path), str(staging / "source" / item.path.name))
-            if item.notes is not None:
-                try:
-                    shutil.move(str(item.notes), str(staging / "source" / item.notes.name))
-                except OSError as exc:
-                    problems.append(f"the notes file could not be moved out of the inbox ({exc})")
-            manifest = pack.build_manifest(
-                item_meta={
-                    "who": item.who,
-                    "what": item.what,
-                    "kind": item.scan_kind,
-                    "source_name": item.path.name,
-                    "source_type": item.kind,
-                    "problems": problems,
-                },
-                report=result,
-                failure=reason,
-                received=item.received,
-                scanned=clock(),
-                pack_dir=staging,
-            )
-            pack.write_pack(staging, manifest, result)
-            os.rename(staging, library / name)
+            if step == "scan":
+                name = _package_name(library, item)
+                staging = library / (name + PARTIAL)
+                item.hold = "received, being scanned now"  # a scan can take many minutes
+                index_page.write_index(folder, items, clock())
+                item.hold = None
+
+                attempts = entry.get("attempts", 0) if isinstance(entry.get("attempts"), int) else 0
+                staging.mkdir(parents=True)
+                if attempts >= MAX_ATTEMPTS:
+                    reason = f"scanning this was started {attempts} times and never finished, so it was not tried again"
+                    result = _failure(item, staging, reason)
+                else:
+                    entry["attempts"] = attempts + 1  # written down first, in case the scan kills the program
+                    _save_state(state_path, state)
+                    log(f"Scanning {key} ...")
+                    result, reason = _run_one(item, staging, log, scan)
+
+                (staging / "source").mkdir(exist_ok=True)
+                manifest = pack.build_manifest(
+                    item_meta={
+                        "who": item.who,
+                        "what": item.what,
+                        "kind": item.scan_kind,
+                        "source_name": key,
+                        "source_type": item.kind,
+                        "problems": list(item.problems),
+                    },
+                    report=result,
+                    failure=reason,
+                    received=item.received,
+                    scanned=clock(),
+                    pack_dir=staging,
+                )
+                pack.write_pack(staging, manifest, result)
+                entry["filing"] = name  # from here on the scan is never repeated
+                _save_state(state_path, state)
+
+            if step in ("scan", "rename"):
+                _rename(staging, library / name, sleep)
+            final = library / name
+            (final / "source").mkdir(exist_ok=True)
+            # a plain rename: same drive by construction, so never a copy, and never onto another file
+            os.rename(item.path, _free_path(final / "source", key))
         except OSError as exc:
-            # Could not file it (a sync tool holding the file open, a full disk). Put back
-            # anything already moved and leave the item waiting; the next pass tries again.
-            _recover_partials(library, inbox_dir, lambda _: None)
-            shutil.rmtree(staging, ignore_errors=True)
-            item.ready = False
-            item.hold = f"scanned, but could not be moved out of the inbox ({exc}); it will be tried again"
-            waiting.append(item)
-            log(f"Could not file {item.path.name}: {exc}")
+            if entry.get("filing"):
+                where = f"scanned as {name}, but " if (library / name).is_dir() else "scanned, but "
+                holds[key] = f"{where}could not be moved out of the inbox ({exc.strerror or exc}); it will be tried again"
+            else:
+                holds[key] = f"could not be scanned yet ({exc.strerror or exc}); it will be tried again"
+            log(f"Could not file {key}: {exc}")
             continue
 
-        state.pop(item.path.name, None)
+        if item.notes is not None:
+            try:
+                os.rename(item.notes, _free_path(final / "source", item.notes.name))
+            except OSError as exc:
+                log(f"Could not move {item.notes.name} out of the inbox: {exc}")
+        state.pop(key, None)
         _save_state(state_path, state)
-        if reason is None:
-            scanned.append(name)
-            log(f"Filed {item.path.name} as {name}.")
-        else:
-            failed.append(name)
-            log(f"Filed {item.path.name} as {name}: FAILED: {reason}")
+        try:
+            filed = json.loads((final / "pack.json").read_text(encoding="utf-8"))
+            ok, why = filed.get("status") == "ok", filed.get("failure")
+        except (OSError, ValueError, AttributeError):
+            ok, why = False, "its pack.json could not be read"
+        (scanned if ok else failed).append(name)
+        log(f"Filed {key} as {name}." if ok else f"Filed {key} as {name}: FAILED: {why}")
 
-    index_page.write_index(folder, sorted(waiting, key=lambda i: i.path.name), clock())
-    return {"scanned": scanned, "failed": failed, "waiting": [i.path.name for i in waiting]}
+    index_page.write_index(folder, items, clock())
+    return {"scanned": scanned, "failed": failed, "waiting": [i.path.name for i in items]}
 
 
 def watch(
@@ -216,7 +283,7 @@ def watch(
         if done:
             sleep(every)
         try:
-            run_pass(folder, quiet=quiet, log=log, scan=scan)
+            run_pass(folder, quiet=quiet, log=log, scan=scan, sleep=sleep)
         except Exception as exc:  # a drive that drops out for a minute must not end the watch
             log(f"This check failed and will be tried again: {type(exc).__name__}: {exc}")
         done += 1

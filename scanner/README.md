@@ -175,8 +175,9 @@ roomscan library "C:\path\to\VLPS scans" --watch
 ```
 
 The first run creates `inbox/`, `library/` and `index.html` inside the
-folder. Only **one** PC should run this. Two PCs working on the same folder
-would scan the same footage twice.
+folder. Only **one** copy of this should run: one PC, one window. Two
+running on the same folder would scan the same footage twice or undo each
+other's work.
 
 Without `--watch` the command looks once, scans what is ready, and stops.
 
@@ -193,7 +194,9 @@ Name it `Who - what`, for example `Sam - garage.mp4` or a folder called
   gives too few frames to work with.
 - **Photos:** a folder of at least 10 JPEG or PNG photos, all taken the same
   way up with the same camera. iPhone HEIC photos are not read: set the
-  camera to "Most Compatible", or export them as JPEG first.
+  camera to "Most Compatible", or export them as JPEG first. Photos must be
+  in a folder. A photo dropped loose into the inbox is held there with a
+  note saying so.
 
 To give tape distances or other details, add a text file with the same name
 next to the footage, for example `Sam - garage.txt`:
@@ -218,16 +221,28 @@ that arrives after its footage has been scanned is too late.
 
 ### What happens next
 
-Footage is scanned once it has sat unchanged for 60 seconds, so that a file
-still uploading is left alone. Then it is moved out of the inbox into its
-own package folder, `library/2026-12-27_sam_garage/`, and the page is
-rebuilt.
+A video is scanned once it has sat unchanged for 60 seconds, so that a file
+still uploading is left alone. A folder of photos waits longer, 5 minutes
+after the last photo arrived, and is not touched at all until it holds 10
+photos. If an upload from a phone stalls for more than 5 minutes part-way
+through, the photos that had arrived are scanned without the rest.
+
+Once scanned, the result is filed as its own package folder,
+`library/2026-12-27_sam_garage/`, the footage is moved out of the inbox into
+it, and the page is rebuilt.
+
+If the footage cannot be moved yet, because another program has it open,
+the scan is kept, the page says so, and the move is tried again every pass.
+The scan is not run again.
 
 Open `index.html` in the shared folder. It shows:
 
-- **Waiting:** everything in the inbox, marked "received, still arriving",
-  "received, waiting to be scanned" or "received, being scanned now". This
-  is how you confirm something arrived before its scan has finished.
+- **Waiting:** what is in the inbox, marked "received, still arriving",
+  "received, waiting to be scanned" or "received, being scanned now", or
+  with the reason it is being held (a folder with too few photos, a loose
+  photo, a notes file with no footage). This is how you confirm something
+  arrived before its scan has finished. Hidden files, `desktop.ini` and
+  `Thumbs.db` are never shown.
 - **Scans:** one row per package, newest first, with a small picture, who
   sent it, the count of PASS, MARGINAL and WARN marks from its report, and
   links to the 3D view, the report and the briefing.
@@ -252,8 +267,8 @@ page; that has not been tested.
 | `source/` | The original footage and notes file, untouched. |
 | `thumb.jpg` | A small frame from the middle of the footage. |
 
-A failed package holds only the briefing, `pack.json`, a short report and
-`source/`.
+A failed package holds only the briefing, `pack.json`, a short report
+(`report.txt` and `report.json`) and `source/`.
 
 ### Trying a failed scan again
 
@@ -261,13 +276,24 @@ A failed scan is not retried by itself. To try again, move the footage (and
 its notes file) from the package's `source/` folder back into `inbox/`. It
 is filed as a new package; delete the old one if you do not want it listed.
 
-Anything dropped in the inbox that is not a video or a folder of photos is
-filed as a failed package too, so nothing sits in the inbox unseen.
+A file that is neither footage nor a note (a PDF, say) is filed as a failed
+package too. Four kinds of thing stay in the inbox, each listed on the page
+with the reason: a folder with fewer than 10 photos, a loose photo, a notes
+file whose footage has not arrived, and a browser's part-downloaded file.
+
+Footage that stops the program twice in a row (a crash, not an ordinary
+failed scan) is filed as failed on the third pass and not tried again, so
+one bad file cannot block the ones behind it.
 
 ### Not verified
 
-- Any real cloud drive. The waiting rule was tested with files changed by
-  hand, not with a real sync app.
+- Any real cloud drive. The waiting rules were tested with files changed by
+  hand, not with a real sync app. In particular it is not known what a
+  drive does with photos still uploading into a folder at the moment that
+  folder is moved into a package.
+- Windows. Everything here was run on Linux only. The filing steps were
+  written for how Windows locks open files, and tested by imitating those
+  locks, not on a Windows PC.
 - Opening `index.html` from a drive's phone app or website.
 - Scans of objects. `kind = object` only labels the package and adds a
   warning to its briefing: the scan itself still assumes a room filmed from

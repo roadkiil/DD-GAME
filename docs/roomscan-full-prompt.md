@@ -63,7 +63,7 @@ scanner/
     index_page.py        the library page, built from the pack.json files
     library.py           one pass over the inbox; the watch loop
     cli.py               argument parsing and exit codes
-  tests/                 200 tests (174 fast, 26 slow)
+  tests/                 224 tests (198 fast, 26 slow)
 ```
 
 Dependencies: `numpy`, `opencv-python-headless >= 4.8`, `pycolmap >= 4.0`.
@@ -202,8 +202,8 @@ wall, three 18 cm markers at known positions, and a camera walking an
 ellipse at 150 cm height. A 360 degree sweep closes the loop exactly. A 250
 degree sweep leaves an 82.3 cm gap and one wall never filmed.
 
-Run from `scanner/`: `pytest -m "not slow"` (seconds) or `pytest` (about 4
-minutes cold, 2 minutes with the cache in `.test-cache/`). Two tests open a
+Run from `scanner/`: `pytest -m "not slow"` (seconds) or `pytest` (about 5
+minutes cold, 2 to 3 minutes with the cache in `.test-cache/`). Two tests open a
 page in a real headless browser at phone size: the viewer and the library
 page.
 
@@ -326,33 +326,46 @@ FOLDER/library/.inbox-state.json   sizes and first-seen times, for the waiting r
 seconds (`--every`), until Ctrl-C. `--quiet-seconds` (default 60) is how
 long footage must sit unchanged before it is scanned.
 
-One pass:
+One pass (`library.run_pass`):
 
 1. Creates `inbox/` and `library/`. Clears `*.partial` staging folders left
-   by an interrupted pass, first moving any footage inside back to the inbox.
-2. Lists the inbox (`inbox.list_items`). Names starting with `.`, and
-   `desktop.ini` and `Thumbs.db`, are skipped. A video is `.mp4 .mov .m4v
-   .avi .mkv .webm`; a folder is photos; a `.txt` with the same name is the
-   item's notes; `.tmp .part .crdownload .partial` are never ready; anything
-   else is "unknown".
-3. An item is ready when its newest file was modified at least 60 seconds
-   ago and its total size has not changed since the previous pass. A
-   timestamp in the future (a wrong clock) is ignored and the item is judged
-   by size and first-seen time instead.
-4. Each ready item is scanned into `library/<name>.partial/` while the
-   footage stays in the inbox. The page is rebuilt before each scan, so it
-   shows "being scanned now".
-5. The footage and notes are moved into the package's `source/`, the pack
-   files are written, and the folder is renamed to its final name:
-   `<date first seen>_<who>_<what>`, lower case, `-2`, `-3` when taken.
+   by an interrupted pass, except a finished one still waiting for its final
+   name. A staging folder that somehow holds footage is never deleted.
+2. Lists the inbox (`inbox.list_items`), and lists it again before every
+   item, so footage that arrives during a long scan reaches the page, and an
+   item that changed while waiting its turn is not scanned. Names starting
+   with `.`, and `desktop.ini` and `Thumbs.db`, are skipped. A video is
+   `.mp4 .mov .m4v .avi .mkv .webm`; a folder is photos; a `.txt` with the
+   same name is the item's notes.
+3. A video is ready when it was last modified at least 60 seconds ago and
+   its size has not changed since the previous look. A folder needs 5 times
+   as long (300 seconds) and at least 10 JPEG or PNG photos. A timestamp in
+   the future (a wrong clock) is ignored and the item is judged by size and
+   first-seen time instead.
+4. Held in the inbox, never filed, each shown on the page with its reason:
+   a folder with fewer than 10 photos, a loose photo, a notes file with no
+   footage, a part-downloaded file (`.tmp .part .crdownload .partial`), and
+   anything that cannot be read.
+5. Filing a ready item is done in recorded steps, so a step that fails is
+   retried on the next pass without scanning again:
+   a. the scan is built in `library/<name>.partial/` while the footage stays
+      in the inbox; the page is rebuilt first and says "being scanned now";
+   b. `pack.json`, the briefing and the thumbnail are written, and the state
+      file records `filing: <name>` for the item;
+   c. the folder is renamed to `<date first seen>_<who>_<what>` (lower case,
+      `-2`, `-3` when taken), with 5 tries;
+   d. the footage, then its notes, are moved into the package's `source/`
+      by a plain rename, never a copy, never onto an existing file.
+   If c or d fails (a file held open, as Windows sync tools do), the item
+   stays in the inbox with the reason on the page.
 6. Any failure still makes a package: an unusable video, a scan that could
    not reconstruct, a file that is not footage ("not a video or a folder of
    photos"), or an unexpected error ("unexpected error: Type: message").
    A failed item is never retried on its own. To retry, move the footage
    from `source/` back to the inbox.
-7. If the footage cannot be moved out of the inbox (held open by a sync
-   tool, disk full), the result is thrown away, the item stays waiting with
-   the reason shown, and the next pass scans it again.
+7. The state file counts scans started per item. Footage that has been
+   started twice without finishing (the program was killed mid-scan) is
+   filed as failed on the next pass, so it cannot block the queue.
 
 **Names and notes.** `Who - what.mp4` sets who and what; otherwise who is
 "unknown". The notes file takes `who =`, `what =`, `kind = room|object`,
@@ -386,10 +399,26 @@ file became a package with 3 PASS and scale in centimetres; a 6-second clip
 became a package with 2 WARN and scale unknown; a PDF became a FAILED
 package; the inbox ended empty. That is one run on one synthetic room.
 
+**From the independent review (2026-12-26).** Verdict "with fixes". Fixed:
+a double failure while filing could delete the only copy of the footage; a
+photo folder was scanned while still being filled; on Windows a locked file
+would have been copied and rescanned every pass; a failed rename threw the
+scan away; footage arriving mid-pass was missing from the page; non-Latin
+file names failed on Windows text encoding; an unreadable item vanished
+from the page; loose photos each became a failed package; a crashing item
+blocked the queue; the briefing called a failed scale check "checked".
+Not done: building scans outside the synced folder (see below).
+
 **Limits to keep in mind.**
 
-- No lock: two PCs running the pass on one folder would both scan the same
-  footage.
+- Run on Linux only. The Windows behaviour was imitated in tests, not run.
+- Scratch files are written inside the synced folder while a scan runs, so
+  a sync tool may upload and then delete them. Building in a local folder
+  and moving the finished package in would avoid that; not done.
+- No lock: two copies running on one folder would both scan the same
+  footage, and one would clear the other's staging folder.
+- A phone upload that stalls for over 5 minutes splits a photo folder into
+  two scans.
 - A short video gives few frames: 3 are taken per second, so 6 seconds is
   18 frames. The README asks for at least 30 seconds.
 - The page does not refresh itself.

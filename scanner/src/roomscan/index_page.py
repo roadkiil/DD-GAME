@@ -117,6 +117,8 @@ def _scan_row(pack: dict) -> str:
                     parts.append(f'<span class="{key if count else ""}">{count} {key}</span>')
             if pack.get("units") != "cm":
                 parts.append('<span class="marginal">scale unknown</span>')
+            elif pack.get("scale_status") == "no_independent_check":
+                parts.append('<span class="marginal">scale unchecked</span>')
             result = " · ".join(parts) or "no marks recorded"
     return (
         f'<div class="scan"><div class="pic">{picture}</div><div class="body">'

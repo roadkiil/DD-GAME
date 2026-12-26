@@ -197,5 +197,5 @@ def render_scene(spec: SceneSpec, out_dir: Path) -> dict:
         "blank_wall_centre_cm": wall_centre,
         "unfilmed_wall_centre_cm": None if spec.sweep_deg >= 360.0 else wall_centre,
     }
-    (out_dir / "truth.json").write_text(json.dumps(truth, indent=2))
+    (out_dir / "truth.json").write_text(json.dumps(truth, indent=2), encoding="utf-8")
     return truth

@@ -138,7 +138,19 @@ def render_briefing(manifest: dict, report: dict | None) -> str:
             "confirms it. Treat sizes as approximate."
         )
     else:
-        trust.append("- Scale is in centimetres and was checked against a second tape distance (see Checks).")
+        scale_marks = [c["mark"] for c in report["checks"] if c["name"].startswith("scale check")]
+        if "WARN" in scale_marks:
+            trust.append(
+                "- Scale is in centimetres, but a second tape distance DISAGREES with it (WARN, see Checks). "
+                "Do not take measurements from this scan."
+            )
+        elif "MARGINAL" in scale_marks:
+            trust.append(
+                "- Scale is in centimetres. Its check against a second tape distance was MARGINAL "
+                "(see Checks). Treat sizes as approximate."
+            )
+        else:
+            trust.append("- Scale is in centimetres and agreed with a second tape distance (see Checks).")
     if m["kind"] == "object":
         trust.append(
             "- This was sent as a scan of an OBJECT. The 'Not filmed' and 'Filmed but few points' lists "

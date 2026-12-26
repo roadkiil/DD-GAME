@@ -54,6 +54,12 @@ def _output_frame(closed: sfm.Solve, factor: float | None) -> tuple[float, np.nd
     return s, R, -s * R @ centre
 
 
+def write_reports(out: Path, rep: dict) -> None:
+    """Write report.json and report.txt. UTF-8 always: a file name can hold any character."""
+    (out / "report.json").write_text(json.dumps(rep, indent=2), encoding="utf-8")
+    (out / "report.txt").write_text(report.render_text(rep), encoding="utf-8")
+
+
 def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed=None) -> dict:
     """Run the whole scan and return the report.
 
@@ -88,15 +94,11 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
     work = out / "_work"
     images = out / "colmap" / "images"
 
-    def write_reports(rep: dict) -> None:
-        (out / "report.json").write_text(json.dumps(rep, indent=2))  # ASCII-only, safe in any locale
-        (out / "report.txt").write_text(report.render_text(rep))
-
     def fail(message: str, frame_set) -> dict:
         for name in ("colmap", "_work"):
             shutil.rmtree(out / name, ignore_errors=True)
         rep = report.failure_report(frame_set=frame_set, message=message, **common)
-        write_reports(rep)
+        write_reports(out, rep)
         return rep
 
     # 1. frames
@@ -188,6 +190,6 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
         frame_set=frame_set, closed=closed, scale=scale, drift=drift, coverage=cov, transform=transform, **common
     )
     rep["seconds"] = round(time.time() - started, 1)
-    write_reports(rep)
+    write_reports(out, rep)
     shutil.rmtree(work, ignore_errors=True)
     return rep

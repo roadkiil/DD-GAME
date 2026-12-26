@@ -13,6 +13,15 @@ def put(path, size=100, age=3600.0):
     return path
 
 
+def put_folder(path, count=12, age=3600.0, size=40, suffix=".jpg"):
+    """A folder of `count` photos, the folder and every photo last changed `age` seconds before NOW."""
+    for i in range(count):
+        put(path / f"IMG_{i:03d}{suffix}", size=size, age=age)
+    path.mkdir(parents=True, exist_ok=True)
+    os.utime(path, (NOW - age, NOW - age))
+    return path
+
+
 def by_name(items):
     return {i.path.name: i for i in items}
 
@@ -102,17 +111,89 @@ def test_orphan_notes_file_is_listed_and_never_ready(tmp_path):
 
 
 def test_photo_folder_is_one_item_sized_by_its_files(tmp_path):
-    for i in range(3):
-        put(tmp_path / "Sam - vase" / f"{i}.jpg", size=40)
-    put(tmp_path / "Sam - vase" / "sub" / "x.jpg", size=10)
+    folder = put_folder(tmp_path / "Sam - vase", count=12)
+    put(folder / "sub" / "x.jpg", size=10)
+    os.utime(folder / "sub", (NOW - 3600, NOW - 3600))
+    os.utime(folder, (NOW - 3600, NOW - 3600))
     items, _ = inbox.list_items(tmp_path, {}, NOW)
-    assert len(items) == 1 and items[0].kind == "photos" and items[0].size == 130 and items[0].ready
+    assert len(items) == 1 and items[0].kind == "photos" and items[0].size == 490 and items[0].ready
 
 
-def test_photo_folder_with_a_fresh_file_is_not_ready(tmp_path):
-    put(tmp_path / "vase" / "0.jpg", age=3600)
-    put(tmp_path / "vase" / "1.jpg", age=3)
-    assert not inbox.list_items(tmp_path, {}, NOW)[0][0].ready
+def test_photo_folder_waits_five_times_longer_than_a_file(tmp_path):
+    # photos are added one at a time from a phone, with pauses a single file never has
+    put_folder(tmp_path / "vase", age=299)
+    put(tmp_path / "clip.mp4", age=299)
+    got = by_name(inbox.list_items(tmp_path, {}, NOW)[0])
+    assert got["clip.mp4"].ready and not got["vase"].ready
+    assert by_name(inbox.list_items(tmp_path, {}, NOW + 2)[0])["vase"].ready
+
+
+def test_photo_folder_that_gained_a_photo_is_not_ready(tmp_path):
+    folder = put_folder(tmp_path / "vase", age=3600)
+    _, state = inbox.list_items(tmp_path, {}, NOW)
+    put(folder / "IMG_900.jpg", age=3600)  # the photo carries its old camera date
+    os.utime(folder, (NOW - 3600, NOW - 3600))  # a sync tool that hides even the folder's change
+    items, _ = inbox.list_items(tmp_path, state, NOW + 30)
+    assert not items[0].ready
+
+
+def test_folder_with_too_few_photos_is_held_not_scanned(tmp_path):
+    put_folder(tmp_path / "Sam - vase", count=4, age=86400)
+    (tmp_path / "empty").mkdir()
+    os.utime(tmp_path / "empty", (NOW - 86400, NOW - 86400))
+    put_folder(tmp_path / "iphone", count=15, age=86400, suffix=".HEIC")
+    got = by_name(inbox.list_items(tmp_path, {}, NOW)[0])
+    assert not any(i.ready for i in got.values())
+    assert got["Sam - vase"].hold == "folder has 4 photos so far; at least 10 are needed"
+    assert got["empty"].hold == "folder has 0 photos so far; at least 10 are needed"
+    assert "0 photos" in got["iphone"].hold and "HEIC" in got["iphone"].hold
+
+
+def test_loose_photo_is_held_with_what_to_do(tmp_path):
+    put(tmp_path / "IMG_0001.jpg", age=86400)
+    put(tmp_path / "IMG_0002.HEIC", age=86400)
+    items, _ = inbox.list_items(tmp_path, {}, NOW)
+    assert [i.ready for i in items] == [False, False]
+    assert all("folder" in i.hold for i in items)
+
+
+def test_item_that_cannot_be_read_is_listed_with_the_reason(tmp_path):
+    folder = put_folder(tmp_path / "vase")
+    (folder / "broken.jpg").symlink_to(tmp_path / "nowhere.jpg")
+    items, state = inbox.list_items(tmp_path, {}, NOW)
+    assert len(items) == 1 and not items[0].ready and "could not be read" in items[0].hold
+    assert "vase" in state
+
+
+def test_state_keeps_its_extra_marks_while_the_item_is_unchanged(tmp_path):
+    put(tmp_path / "a.mp4", size=100)
+    _, state = inbox.list_items(tmp_path, {}, NOW)
+    state["a.mp4"].update(attempts=1, filing="2026-12-27_x")
+    _, state = inbox.list_items(tmp_path, state, NOW + 30)
+    assert state["a.mp4"]["attempts"] == 1 and state["a.mp4"]["filing"] == "2026-12-27_x"
+    put(tmp_path / "a.mp4", size=150)  # different footage under the same name
+    _, state = inbox.list_items(tmp_path, state, NOW + 60)
+    assert "attempts" not in state["a.mp4"] and "filing" not in state["a.mp4"]
+
+
+def test_nonsense_in_the_state_is_ignored(tmp_path):
+    put(tmp_path / "a.mp4")
+    for bad in ("yesterday", None, 1e30, float("nan"), -5, True):
+        state = {"a.mp4": {"size": 100, "first_seen": bad}}
+        items, new = inbox.list_items(tmp_path, state, NOW)
+        assert items[0].received == NOW and new["a.mp4"]["first_seen"] == NOW
+    items, _ = inbox.list_items(tmp_path, {"a.mp4": {"size": "big", "first_seen": NOW - 9}}, NOW)
+    assert items[0].received == NOW
+    assert inbox.list_items(tmp_path, ["not", "a", "dict"], NOW)[0][0].ready
+
+
+def test_notes_file_saved_with_a_byte_order_mark_keeps_its_first_line(tmp_path):
+    put(tmp_path / "clip.mp4")
+    notes = tmp_path / "clip.txt"
+    notes.write_bytes(b"\xef\xbb\xbfdist 0-1 = 317.8\r\nwho = Sam\r\n")
+    os.utime(notes, (NOW - 3600, NOW - 3600))
+    item = inbox.list_items(tmp_path, {}, NOW)[0][0]
+    assert item.dists == {(0, 1): 317.8} and item.who == "Sam" and item.problems == []
 
 
 def test_received_time_comes_from_first_sighting(tmp_path):

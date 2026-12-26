@@ -55,8 +55,33 @@ class Stub:
         return rep
 
 
-def run(folder, stub, now=NOW):
-    return library.run_pass(folder, now=now, log=lambda _: None, scan=stub)
+def run(folder, stub, now=NOW, log=lambda _: None):
+    return library.run_pass(folder, now=now, log=log, scan=stub, sleep=lambda _: None)
+
+
+def put_folder(path, count=12, age=3600.0):
+    for i in range(count):
+        put(path / f"IMG_{i:03d}.jpg", age=age)
+    os.utime(path, (NOW - age, NOW - age))
+    return path
+
+
+def footage_copies(folder, name):
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob(name))
+
+
+def block_rename(monkeypatch, blocked):
+    """Make os.rename fail, as a locked file does on Windows, for sources that `blocked` accepts."""
+    real, calls = os.rename, []
+
+    def rename(src, dst, *a, **kw):
+        if blocked(Path(src)):
+            calls.append(Path(src).name)
+            raise PermissionError(13, "file is in use")
+        return real(src, dst, *a, **kw)
+
+    monkeypatch.setattr(library.os, "rename", rename)
+    return calls
 
 
 def manifest(folder, name):
@@ -93,14 +118,25 @@ def test_notes_file_travels_with_the_footage_and_sets_distances(tmp_path):
 
 
 def test_photo_folder_is_scanned_as_a_folder_and_moved_whole(tmp_path):
-    for i in range(3):
-        put(tmp_path / "inbox" / "Sam - vase" / f"{i}.jpg")
+    put_folder(tmp_path / "inbox" / "Sam - vase")
     stub = Stub()
     result = run(tmp_path, stub)
     assert Path(stub.calls[0].video).name == "Sam - vase"
     pack = tmp_path / "library" / result["scanned"][0]
-    assert len(list((pack / "source" / "Sam - vase").iterdir())) == 3
+    assert len(list((pack / "source" / "Sam - vase").iterdir())) == 12
     assert manifest(tmp_path, pack.name)["source"] == {"name": "Sam - vase", "type": "photos"}
+
+
+def test_part_filled_and_empty_photo_folders_are_never_filed(tmp_path):
+    put_folder(tmp_path / "inbox" / "Sam - vase", count=4, age=86400)
+    (tmp_path / "inbox" / "Sam - chair").mkdir()
+    os.utime(tmp_path / "inbox" / "Sam - chair", (NOW - 86400, NOW - 86400))
+    stub = Stub()
+    result = run(tmp_path, stub)
+    assert result == {"scanned": [], "failed": [], "waiting": ["Sam - chair", "Sam - vase"]} and stub.calls == []
+    assert (tmp_path / "inbox" / "Sam - vase").is_dir() and (tmp_path / "inbox" / "Sam - chair").is_dir()
+    page = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert "folder has 4 photos so far" in page and "folder has 0 photos so far" in page
 
 
 def test_still_arriving_item_is_left_alone_and_shown_waiting(tmp_path):
@@ -224,17 +260,137 @@ def test_footage_stranded_in_a_leftover_partial_goes_back_to_the_inbox(tmp_path)
     assert not list((tmp_path / "library").glob("*.partial"))
 
 
-def test_footage_that_cannot_be_moved_is_not_filed_or_lost(tmp_path, monkeypatch):
-    video = put(tmp_path / "inbox" / "Sam - garage.mp4")
+def test_locked_footage_is_scanned_once_and_moved_when_it_unlocks(tmp_path, monkeypatch):
+    put(tmp_path / "inbox" / "Sam - garage.mp4")
+    put(tmp_path / "inbox" / "Sam - garage.txt", text="kind = object\n")
+    stub, name = Stub(), f"{DAY}_sam_garage"
+    with monkeypatch.context() as m:
+        block_rename(m, lambda src: src.suffix == ".mp4")
+        result = run(tmp_path, stub)
+        assert result == {"scanned": [], "failed": [], "waiting": ["Sam - garage.mp4"]}
+        # the scan is kept as a package; the footage has not moved, been copied or been deleted
+        assert manifest(tmp_path, name)["status"] == "ok"
+        assert footage_copies(tmp_path, "Sam - garage*.mp4") == ["inbox/Sam - garage.mp4"]
+        page = (tmp_path / "index.html").read_text(encoding="utf-8")
+        assert "could not be moved out of the inbox" in page and f"library/{name}/viewer.html" in page
+        assert run(tmp_path, stub, now=NOW + 30)["waiting"] == ["Sam - garage.mp4"]
+    result = run(tmp_path, stub, now=NOW + 60)
+    assert result == {"scanned": [name], "failed": [], "waiting": []}
+    assert len(stub.calls) == 1, "a scan that finished must never be run again"
+    assert footage_copies(tmp_path, "Sam - garage*.mp4") == [f"library/{name}/source/Sam - garage.mp4"]
+    assert (tmp_path / "library" / name / "source" / "Sam - garage.txt").exists()
+    assert [p.name for p in (tmp_path / "library").iterdir() if p.is_dir()] == [name]
+    assert list((tmp_path / "inbox").iterdir()) == []
 
-    def locked(src, dst):
-        raise PermissionError("file is in use")
 
-    monkeypatch.setattr(library.shutil, "move", locked)
-    result = run(tmp_path, Stub())
-    assert result == {"scanned": [], "failed": [], "waiting": ["Sam - garage.mp4"]}
-    assert video.exists() and list((tmp_path / "library").glob("*sam*")) == []
-    assert "could not be moved" in (tmp_path / "index.html").read_text(encoding="utf-8")
+def test_package_that_cannot_take_its_final_name_is_kept_and_finished_later(tmp_path, monkeypatch):
+    put(tmp_path / "inbox" / "Sam - garage.mp4")
+    stub, name, lines = Stub(), f"{DAY}_sam_garage", []
+    with monkeypatch.context() as m:
+        tries = block_rename(m, lambda src: src.name.endswith(".partial"))
+        result = run(tmp_path, stub, log=lines.append)
+        assert len(tries) == library.RENAME_TRIES
+        assert result == {"scanned": [], "failed": [], "waiting": ["Sam - garage.mp4"]}
+        assert footage_copies(tmp_path, "Sam - garage*.mp4") == ["inbox/Sam - garage.mp4"]
+        assert any("Could not file" in line for line in lines)
+        assert "it will be tried again" in (tmp_path / "index.html").read_text(encoding="utf-8")
+    result = run(tmp_path, stub, now=NOW + 30)
+    assert result == {"scanned": [name], "failed": [], "waiting": []} and len(stub.calls) == 1
+    assert footage_copies(tmp_path, "Sam - garage*.mp4") == [f"library/{name}/source/Sam - garage.mp4"]
+    assert not list((tmp_path / "library").glob("*.partial"))
+
+
+def test_final_rename_is_retried_before_giving_up(tmp_path, monkeypatch):
+    put(tmp_path / "inbox" / "Sam - garage.mp4")
+    seen = []
+    block_rename(monkeypatch, lambda src: src.name.endswith(".partial") and (seen.append(1) or len(seen) < 3))
+    assert run(tmp_path, Stub())["scanned"] == [f"{DAY}_sam_garage"] and len(seen) == 3
+
+
+def test_failed_scan_with_locked_footage_is_reported_once_it_files(tmp_path, monkeypatch):
+    put(tmp_path / "inbox" / "plan.pdf")
+    with monkeypatch.context() as m:
+        block_rename(m, lambda src: src.suffix == ".pdf")
+        assert run(tmp_path, Stub())["failed"] == []
+    assert run(tmp_path, Stub(), now=NOW + 30)["failed"] == [f"{DAY}_unknown_plan"]
+
+
+class Crash(BaseException):
+    """Stands in for the program being killed in the middle of a scan."""
+
+
+def test_footage_that_keeps_killing_the_scan_is_filed_as_failed(tmp_path):
+    put(tmp_path / "inbox" / "a - bad.mp4")
+    put(tmp_path / "inbox" / "b - good.mp4")
+
+    def crash(opts):
+        if Path(opts.video).name.startswith("a"):
+            raise Crash()
+
+    stub = Stub(fail=crash)
+    for attempt in range(library.MAX_ATTEMPTS):
+        with pytest.raises(Crash):
+            run(tmp_path, stub, now=NOW + 30 * attempt)
+    result = run(tmp_path, stub, now=NOW + 90)
+    assert result == {"scanned": [f"{DAY}_b_good"], "failed": [f"{DAY}_a_bad"], "waiting": []}
+    assert [Path(c.video).name for c in stub.calls] == ["a - bad.mp4", "a - bad.mp4", "b - good.mp4"]
+    assert "never finished" in manifest(tmp_path, f"{DAY}_a_bad")["failure"]
+    assert (tmp_path / "library" / f"{DAY}_a_bad" / "source" / "a - bad.mp4").exists()
+
+
+def test_footage_arriving_during_a_scan_is_on_the_page_before_the_next_one(tmp_path):
+    put(tmp_path / "inbox" / "a - one.mp4")
+    put(tmp_path / "inbox" / "b - two.mp4")
+    seen = {}
+
+    def arrive(opts):
+        name = Path(opts.video).name
+        seen[name] = (tmp_path / "index.html").read_text(encoding="utf-8")
+        if name.startswith("a"):
+            put(tmp_path / "inbox" / "Sam - late.mp4", age=0)
+
+    result = run(tmp_path, Stub(fail=arrive))
+    assert "late" not in seen["a - one.mp4"] and "late" in seen["b - two.mp4"]
+    assert result["waiting"] == ["Sam - late.mp4"]
+
+
+def test_item_that_changes_while_it_waits_its_turn_is_not_scanned(tmp_path):
+    put(tmp_path / "inbox" / "a - one.mp4")
+    second = put(tmp_path / "inbox" / "b - two.mp4")
+
+    def rewrite(opts):
+        if Path(opts.video).name.startswith("a"):
+            put(second, size=500, age=0)
+
+    stub = Stub(fail=rewrite)
+    result = run(tmp_path, stub)
+    assert [Path(c.video).name for c in stub.calls] == ["a - one.mp4"]
+    assert result["waiting"] == ["b - two.mp4"] and second.stat().st_size == 500
+
+
+def test_stranded_footage_is_never_deleted_when_it_cannot_be_put_back(tmp_path, monkeypatch):
+    stranded = tmp_path / "library" / f"{DAY}_sam_garage.partial" / "source"
+    put(stranded / "Sam - garage.mp4", size=77)
+    lines = []
+
+    def stuck(src, dst):
+        raise PermissionError(13, "file is in use")
+
+    monkeypatch.setattr(library.shutil, "move", stuck)
+    run(tmp_path, Stub(), log=lines.append)
+    assert (stranded / "Sam - garage.mp4").stat().st_size == 77
+    assert any("Sam - garage" in line or "sam_garage" in line for line in lines)
+
+
+def test_emoji_file_name_does_not_stop_the_command_on_a_legacy_console(tmp_path, monkeypatch):
+    import io
+    import sys
+
+    put_real(tmp_path / "inbox" / "\U0001f697 \u043c\u0430\u0448\u0438\u043d\u0430.pdf")
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(io.BytesIO(), encoding="cp1252"))
+    assert cli.main(["library", str(tmp_path), "--quiet-seconds", "1"]) == 0
+    assert len(list((tmp_path / "library").glob("*/pack.json"))) == 1
 
 
 def test_corrupt_state_file_is_treated_as_empty(tmp_path):
@@ -342,3 +498,26 @@ def test_page_is_kept_current_while_a_pass_is_running(tmp_path):
     assert "waiting to be scanned" not in second
     final = (tmp_path / "index.html").read_text(encoding="utf-8")
     assert "being scanned now" not in final and final.count("still arriving") == 1
+
+
+def test_tampered_filing_mark_cannot_send_footage_outside_the_library(tmp_path):
+    video = put(tmp_path / "inbox" / "Sam - garage.mp4")
+    outside = tmp_path / "elsewhere"
+    put(outside / "pack.json", text="{}")
+    for mark in ("../elsewhere", ["x"], ".hidden", ""):
+        state = {"Sam - garage.mp4": {"size": 100, "first_seen": NOW - 99, "filing": mark}}
+        put(tmp_path / "library" / library.STATE_FILE, text=json.dumps(state))
+        result = run(tmp_path, Stub())
+        assert len(result["scanned"]) == 1 and not (outside / "source").exists()
+        put(video)
+
+
+def test_moving_footage_never_overwrites_a_file_already_in_the_package(tmp_path):
+    put(tmp_path / "inbox" / "Sam - garage.mp4", size=100)
+    kept = put(tmp_path / "library" / f"{DAY}_sam_garage" / "source" / "Sam - garage.mp4", size=55)
+    put(tmp_path / "library" / f"{DAY}_sam_garage" / "pack.json", text=json.dumps({"status": "ok"}))
+    state = {"Sam - garage.mp4": {"size": 100, "first_seen": NOW - 99, "filing": f"{DAY}_sam_garage"}}
+    put(tmp_path / "library" / library.STATE_FILE, text=json.dumps(state))
+    run(tmp_path, Stub())
+    assert kept.stat().st_size == 55
+    assert (kept.parent / "Sam - garage-2.mp4").stat().st_size == 100

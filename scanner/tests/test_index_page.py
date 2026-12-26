@@ -180,3 +180,9 @@ def test_page_renders_in_a_real_browser_at_phone_width(tmp_path):
         pytest.skip("playwright is not available: " + (run.stdout + run.stderr)[-200:])
     got = json.loads(run.stdout.strip().splitlines()[-1])
     assert got == {"overflow": 0, "rows": 4, "visible": True, "errors": []}, got
+
+
+def test_unconfirmed_scale_is_shown_on_the_row():
+    page = index_page.render_index([pack("a", scale_status="no_independent_check")], [], NOW)
+    assert "scale unchecked" in page
+    assert "scale unchecked" not in index_page.render_index([pack("a")], [], NOW)

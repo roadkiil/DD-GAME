@@ -168,3 +168,25 @@ def test_pack_json_round_trips_non_ascii_names(tmp_path):
     raw = (d / "pack.json").read_bytes().decode("utf-8")
     assert "Zoë" in raw and json.loads(raw)["what"] == "küche 漢"
     assert "Zoë" in (d / "AI-BRIEFING.md").read_text(encoding="utf-8")
+
+
+def test_briefing_does_not_call_a_failed_scale_check_checked(tmp_path):
+    rep = toy_report()
+    rep["checks"][2]["mark"] = "WARN"
+    m, _ = manifest(tmp_path, report=rep)
+    trust = pack.render_briefing(m, rep).split("## Trust")[1].split("##")[0]
+    assert "DISAGREES" in trust and "Do not take measurements" in trust and "was checked" not in trust
+
+
+def test_briefing_says_when_the_scale_check_was_marginal(tmp_path):
+    m, _ = manifest(tmp_path)  # the toy report has one MARGINAL scale check
+    trust = pack.render_briefing(m, toy_report()).split("## Trust")[1].split("##")[0]
+    assert "MARGINAL" in trust and "approximate" in trust
+
+
+def test_briefing_says_scale_agreed_only_when_every_check_passed(tmp_path):
+    rep = toy_report()
+    rep["checks"][2]["mark"] = "PASS"
+    m, _ = manifest(tmp_path, report=rep)
+    trust = pack.render_briefing(m, rep).split("## Trust")[1].split("##")[0]
+    assert "agreed with a second tape distance" in trust and "was MARGINAL" not in trust

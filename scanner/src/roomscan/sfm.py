@@ -188,7 +188,7 @@ def solve(
 
     pair_list = pairs if pairs is not None else make_pairs(len(names), loop)
     pairs_file = work_dir / "pairs.txt"
-    pairs_file.write_text("\n".join(f"{names[i]} {names[j]}" for i, j in pair_list))
+    pairs_file.write_text("\n".join(f"{names[i]} {names[j]}" for i, j in pair_list), encoding="utf-8")
     pairing = pycolmap.ImportedPairingOptions()
     pairing.match_list_path = str(pairs_file)
     matching = pycolmap.FeatureMatchingOptions()

@@ -80,6 +80,13 @@ def _library(args) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # A file name can hold characters the console cannot show (an emoji on an older
+    # Windows console). Print those as escapes instead of stopping with an error.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="backslashreplace")
+        except (AttributeError, ValueError):
+            pass
     parser = _parser()
     try:
         args = parser.parse_args(argv)
@@ -135,7 +142,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_NO_RECONSTRUCTION
 
     print()
-    print((args.out / "report.txt").read_text())
+    print((args.out / "report.txt").read_text(encoding="utf-8"))
     print(f"Outputs are in {args.out}. Open viewer.html to look at the scan.")
     return EXIT_OK
 
