@@ -29,8 +29,8 @@ def failed(folder, reason, **over):
     return pack(folder, status="failed", failure=reason, marks=None, units=None, files=files, **over)
 
 
-def waiting(name, ready, problems=(), received=NOW - 300, who="Sam", what="kitchen", kind="video"):
-    return Item(path=Path("inbox") / name, kind=kind, who=who, what=what, ready=ready,
+def waiting(name, ready, problems=(), received=NOW - 300, who="Sam", what="kitchen", hold=None):
+    return Item(path=Path("inbox") / name, kind="video", hold=hold, who=who, what=what, ready=ready,
                 received=received, problems=list(problems))
 
 
@@ -63,7 +63,7 @@ def test_waiting_items_show_their_state():
     page = index_page.render_index([], [
         waiting("a.mp4", ready=False),
         waiting("b.mp4", ready=True, what="hall"),
-        waiting("c.txt", ready=False, problems=["notes file with no footage yet"], what="loft", kind="unknown"),
+        waiting("c.txt", ready=False, hold="notes file with no footage yet", what="loft"),
     ], NOW)
     assert "received, still arriving" in page and "received, waiting to be scanned" in page
     assert "notes file with no footage yet" in page
@@ -78,7 +78,7 @@ def test_names_are_escaped():
     page = index_page.render_index(
         [pack("a", who="<script>alert(1)</script>", what='"><img src=x>'),
          failed("b", "<script>bad()</script>")],
-        [waiting("x.mp4", ready=False, who="<b>w</b>", problems=["<i>p</i>"])], NOW)
+        [waiting("x.mp4", ready=False, who="<b>w</b>", hold="<i>p</i>")], NOW)
     assert "<script>" not in page and "&lt;script&gt;" in page
     assert "<img src=x>" not in page and "<b>w</b>" not in page and "<i>p</i>" not in page
 

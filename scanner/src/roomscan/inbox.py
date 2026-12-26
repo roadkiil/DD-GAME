@@ -37,6 +37,7 @@ class Item:
     received: float = 0.0  # when it was first seen in the inbox, epoch seconds
     ready: bool = False
     size: int = 0
+    hold: str | None = None  # why it is being held back, when it is not simply still arriving
 
 
 def slug(text: str) -> str:
@@ -161,7 +162,8 @@ def list_items(
         elif suffix in VIDEO_SUFFIXES:
             item.kind = "video"
         elif suffix == ".txt":
-            item.problems.append("notes file with no footage yet")
+            item.hold = "notes file with no footage yet"
+            item.problems.append(item.hold)
             never_ready = True
         elif suffix in ARRIVING_SUFFIXES:
             never_ready = True
@@ -183,7 +185,13 @@ def list_items(
         before = state.get(path.name) if isinstance(state.get(path.name), dict) else None
         item.received = float(before["first_seen"]) if before and "first_seen" in before else now
         unchanged = before is None or before.get("size") == size
-        item.ready = not never_ready and unchanged and now - newest >= quiet
+        if newest > now:
+            # Dated in the future: some clock is wrong, so the timestamp says nothing.
+            # Go by what was seen instead: same size since an earlier pass, a quiet period ago.
+            settled = before is not None and now - item.received >= quiet
+        else:
+            settled = now - newest >= quiet
+        item.ready = not never_ready and unchanged and settled
         new_state[path.name] = {"size": size, "first_seen": item.received}
         items.append(item)
     return items, new_state

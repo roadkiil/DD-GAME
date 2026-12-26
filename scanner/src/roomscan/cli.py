@@ -1,4 +1,4 @@
-"""Command line: `roomscan scan VIDEO --out DIR ...` and `roomscan markers --out DIR`."""
+"""Command line: `roomscan scan`, `roomscan markers` and `roomscan library`."""
 
 from __future__ import annotations
 
@@ -32,12 +32,51 @@ def _parser() -> argparse.ArgumentParser:
 
     markers = sub.add_parser("markers", help="write the three printable marker pages")
     markers.add_argument("--out", type=Path, required=True, help="folder to write the PNG pages into")
+
+    library = sub.add_parser(
+        "library", help="scan whatever is waiting in a shared folder's inbox and rebuild its page"
+    )
+    library.add_argument("folder", type=Path, help="the shared folder (it gets inbox/, library/ and index.html)")
+    library.add_argument("--watch", action="store_true", help="keep checking the inbox until stopped with Ctrl-C")
+    library.add_argument("--every", type=float, default=30.0, metavar="SECONDS",
+                         help="with --watch, how often to check the inbox (default 30)")
+    library.add_argument("--quiet-seconds", type=float, default=60.0, metavar="SECONDS",
+                         help="how long footage must sit unchanged before it is scanned (default 60)")
     return parser
 
 
 def _error(message: str) -> int:
     print(f"error: {message}", file=sys.stderr)
     return EXIT_BAD_INPUT
+
+
+def _library(args) -> int:
+    if args.folder.exists() and not args.folder.is_dir():
+        return _error(f"{args.folder} is a file; give the shared folder")
+    for name in ("every", "quiet_seconds"):
+        if not getattr(args, name) > 0:
+            return _error(f"--{name.replace('_', '-')} must be greater than zero")
+
+    from . import library
+
+    page = args.folder / "index.html"
+    if args.watch:
+        print(f"Watching {args.folder / 'inbox'}, checking every {args.every:g} seconds. Stop with Ctrl-C.")
+        print(f"The page listing every scan is {page}")
+        try:
+            library.watch(args.folder, every=args.every, quiet=args.quiet_seconds)
+        except KeyboardInterrupt:
+            print("Stopped. Anything half-scanned will be started again next time.")
+        return EXIT_OK
+    try:
+        result = library.run_pass(args.folder, quiet=args.quiet_seconds)
+    except OSError as exc:
+        return _error(f"could not use {args.folder}: {exc}")
+    print(
+        f"{len(result['scanned'])} scanned, {len(result['failed'])} failed, "
+        f"{len(result['waiting'])} waiting. Open {page} to see them."
+    )
+    return EXIT_OK
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -57,6 +96,9 @@ def main(argv: list[str] | None = None) -> int:
             print(page)
         print("Print each page at 100% size (no fit-to-page), then measure one black edge with a ruler.")
         return EXIT_OK
+
+    if args.command == "library":
+        return _library(args)
 
     # check every input before anything slow starts
     from .scale import parse_dist

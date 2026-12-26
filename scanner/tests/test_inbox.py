@@ -98,7 +98,7 @@ def test_orphan_notes_file_is_listed_and_never_ready(tmp_path):
     put(tmp_path / "Sam - garage.txt")
     item = inbox.list_items(tmp_path, {}, NOW)[0][0]
     assert item.kind == "unknown" and not item.ready
-    assert item.problems == ["notes file with no footage yet"]
+    assert item.problems == ["notes file with no footage yet"] and item.hold == item.problems[0]
 
 
 def test_photo_folder_is_one_item_sized_by_its_files(tmp_path):
@@ -132,3 +132,14 @@ def test_state_forgets_items_that_left_the_inbox(tmp_path):
 
 def test_missing_inbox_is_empty(tmp_path):
     assert inbox.list_items(tmp_path / "nope", {}, NOW) == ([], {})
+
+
+def test_footage_dated_in_the_future_is_not_stuck_forever(tmp_path):
+    # a phone or PC with a wrong clock: the timestamp cannot be trusted, so go by what was seen
+    put(tmp_path / "a.mp4", age=-86400)
+    items, state = inbox.list_items(tmp_path, {}, NOW)
+    assert not items[0].ready
+    items, state = inbox.list_items(tmp_path, state, NOW + 30)
+    assert not items[0].ready
+    items, state = inbox.list_items(tmp_path, state, NOW + 61)
+    assert items[0].ready

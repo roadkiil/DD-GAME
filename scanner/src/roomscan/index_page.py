@@ -126,8 +126,8 @@ def _scan_row(pack: dict) -> str:
 
 
 def _wait_row(item) -> str:
-    if item.problems and not item.ready and item.kind == "unknown":
-        state = "; ".join(item.problems)
+    if item.hold:
+        state = item.hold
     elif item.ready:
         state = "received, waiting to be scanned"
     else:
