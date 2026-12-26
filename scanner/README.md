@@ -155,6 +155,125 @@ File, Import, Stanford PLY. The file is in centimetres and Blender works in
 metres, so set the import scale to 0.01, or scale the object by 0.01 after
 importing. The point colours are stored as vertex colours.
 
+## Shared scan library
+
+One folder that you and anyone you share it with can drop footage into. Each
+video or folder of photos becomes a package in the library, and one page
+lists everything: what has arrived, what was scanned, and what failed.
+
+### Set it up once
+
+1. Make a folder in a cloud drive (Google Drive, OneDrive, Dropbox, any of
+   them) and share it with the people who will send scans. Call it what you
+   like; `VLPS scans` below.
+2. On the PC that does the scanning, let the drive's desktop app sync that
+   folder to disk.
+3. On that PC, start the watcher and leave it running:
+
+```
+roomscan library "C:\path\to\VLPS scans" --watch
+```
+
+The first run creates `inbox/`, `library/` and `index.html` inside the
+folder. Only **one** PC should run this. Two PCs working on the same folder
+would scan the same footage twice.
+
+Without `--watch` the command looks once, scans what is ready, and stops.
+
+### Send a scan
+
+Put a video, or a folder of photos, into `inbox/`. From a phone, that means
+uploading into the shared folder's `inbox` with the drive's app.
+
+Name it `Who - what`, for example `Sam - garage.mp4` or a folder called
+`Frank - blue chair`. A name without ` - ` is filed under "unknown".
+
+- **Video:** `.mp4`, `.mov`, `.m4v`, `.avi`, `.mkv` or `.webm`. Film at
+  least 30 seconds. Three frames are taken per second, so a very short clip
+  gives too few frames to work with.
+- **Photos:** a folder of at least 10 JPEG or PNG photos, all taken the same
+  way up with the same camera. iPhone HEIC photos are not read: set the
+  camera to "Most Compatible", or export them as JPEG first.
+
+To give tape distances or other details, add a text file with the same name
+next to the footage, for example `Sam - garage.txt`:
+
+```
+who = Sam
+what = garage
+kind = room
+dist 0-1 = 317.8
+dist 1-2 = 205.2
+edge = 18
+```
+
+Every line is optional. `who` and `what` replace the names taken from the
+file name. `kind` is `room` or `object`. `dist A-B` is the taped distance in
+centimetres between the centres of markers A and B. `edge` is a printed
+marker's black edge in centimetres. Lines starting with `#` are ignored. A
+line that is not understood is skipped and listed in the package.
+
+Upload the notes file before or together with the footage. A notes file
+that arrives after its footage has been scanned is too late.
+
+### What happens next
+
+Footage is scanned once it has sat unchanged for 60 seconds, so that a file
+still uploading is left alone. Then it is moved out of the inbox into its
+own package folder, `library/2026-12-27_sam_garage/`, and the page is
+rebuilt.
+
+Open `index.html` in the shared folder. It shows:
+
+- **Waiting:** everything in the inbox, marked "received, still arriving",
+  "received, waiting to be scanned" or "received, being scanned now". This
+  is how you confirm something arrived before its scan has finished.
+- **Scans:** one row per package, newest first, with a small picture, who
+  sent it, the count of PASS, MARGINAL and WARN marks from its report, and
+  links to the 3D view, the report and the briefing.
+- A scan that could not be made shows **FAILED** and the reason. It still
+  has a package, with the footage inside.
+
+The page is a plain file and does not refresh itself. Reload it to see
+changes. Anyone who has the folder synced to a computer can open it. Opening
+it from inside a drive's phone app may show the page's code instead of the
+page; that has not been tested.
+
+### What a package holds
+
+| File | What it is |
+|---|---|
+| `AI-BRIEFING.md` | Start here. What the scan is, how far to trust it, which way is up, what was not filmed, what was not checked. Written to be handed to an AI, or a person, with no other context. |
+| `pack.json` | The same headline facts for programs. |
+| `viewer.html` | The scan as a 3D page. |
+| `room.ply` | The point cloud. |
+| `report.txt`, `report.json` | The full accuracy report. |
+| `colmap/` | The frames used and where the camera was for each. This is what a model-building step works from. |
+| `source/` | The original footage and notes file, untouched. |
+| `thumb.jpg` | A small frame from the middle of the footage. |
+
+A failed package holds only the briefing, `pack.json`, a short report and
+`source/`.
+
+### Trying a failed scan again
+
+A failed scan is not retried by itself. To try again, move the footage (and
+its notes file) from the package's `source/` folder back into `inbox/`. It
+is filed as a new package; delete the old one if you do not want it listed.
+
+Anything dropped in the inbox that is not a video or a folder of photos is
+filed as a failed package too, so nothing sits in the inbox unseen.
+
+### Not verified
+
+- Any real cloud drive. The waiting rule was tested with files changed by
+  hand, not with a real sync app.
+- Opening `index.html` from a drive's phone app or website.
+- Scans of objects. `kind = object` only labels the package and adds a
+  warning to its briefing: the scan itself still assumes a room filmed from
+  the inside, so its "not filmed" list means little for an object.
+- Real footage of any kind, as for the rest of roomscan.
+
 ## Known limits
 
 - The point cloud is sparse: tens of thousands of points, only where the

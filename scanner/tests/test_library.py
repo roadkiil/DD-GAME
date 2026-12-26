@@ -323,3 +323,22 @@ def test_real_video_dropped_in_the_inbox_ends_up_viewable(tmp_path, scene_full):
     assert "Frank" in (folder / "index.html").read_text(encoding="utf-8")
     assert all((pack / f["path"]).exists() for f in m["files"])
     assert "Scale is in centimetres" in (pack / "AI-BRIEFING.md").read_text(encoding="utf-8")
+
+
+def test_page_is_kept_current_while_a_pass_is_running(tmp_path):
+    put(tmp_path / "inbox" / "a - one.mp4")
+    put(tmp_path / "inbox" / "b - two.mp4")
+    put(tmp_path / "inbox" / "c - three.mp4", age=5)
+    seen = {}
+
+    def look(opts):
+        seen[Path(opts.video).name] = (tmp_path / "index.html").read_text(encoding="utf-8")
+
+    run(tmp_path, Stub(fail=look))
+    first, second = seen["a - one.mp4"], seen["b - two.mp4"]
+    assert first.count("being scanned now") == 1 and first.count("waiting to be scanned") == 1
+    assert first.count("still arriving") == 1 and "library/" not in first
+    assert f"library/{DAY}_a_one/viewer.html" in second and second.count("being scanned now") == 1
+    assert "waiting to be scanned" not in second
+    final = (tmp_path / "index.html").read_text(encoding="utf-8")
+    assert "being scanned now" not in final and final.count("still arriving") == 1

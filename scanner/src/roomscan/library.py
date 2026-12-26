@@ -132,11 +132,18 @@ def run_pass(
     items, state = inbox.list_items(inbox_dir, _load_state(state_path), now, quiet)
     _save_state(state_path, state)
 
-    scanned, failed, waiting = [], [], []
-    for item in items:
-        if not item.ready:
-            waiting.append(item)
-            continue
+    def clock() -> float:
+        return now + (time.time() - started)
+
+    scanned, failed = [], []
+    waiting = [i for i in items if not i.ready]
+    ready = [i for i in items if i.ready]
+    for position, item in enumerate(ready):
+        # a scan can take many minutes: keep the page true while it runs
+        item.hold = "received, being scanned now"
+        in_view = sorted(waiting + ready[position:], key=lambda i: i.path.name)
+        index_page.write_index(folder, in_view, clock())
+        item.hold = None
         name = _package_name(library, item)
         staging = library / (name + PARTIAL)
         staging.mkdir(parents=True)
@@ -165,7 +172,7 @@ def run_pass(
                 report=result,
                 failure=reason,
                 received=item.received,
-                scanned=now + (time.time() - started),
+                scanned=clock(),
                 pack_dir=staging,
             )
             pack.write_pack(staging, manifest, result)
@@ -190,7 +197,7 @@ def run_pass(
             failed.append(name)
             log(f"Filed {item.path.name} as {name}: FAILED: {reason}")
 
-    index_page.write_index(folder, waiting, now + (time.time() - started))
+    index_page.write_index(folder, sorted(waiting, key=lambda i: i.path.name), clock())
     return {"scanned": scanned, "failed": failed, "waiting": [i.path.name for i in waiting]}
 
 

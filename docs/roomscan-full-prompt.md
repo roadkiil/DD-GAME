@@ -3,8 +3,8 @@
 Paste everything below the line into a new Claude session to give it the
 complete picture of this app. It is written to stand alone.
 
-Last updated 2026-12-24, against commit `2944030` on branch
-`claude/bold-dirac-x84fso` of `roadkiil/DD-GAME`.
+Last updated 2026-12-26 on branch `claude/bold-dirac-x84fso` of
+`roadkiil/DD-GAME`, after the shared scan library (section 14) was added.
 
 ---
 
@@ -36,6 +36,8 @@ that.
 - The app is the Python package in `scanner/`.
 - Design: `docs/superpowers/specs/2026-12-24-room-scanner-stage0-design.md`
 - Build plan: `docs/superpowers/plans/2026-12-24-room-scanner-stage0.md`
+- Scan library design: `docs/superpowers/specs/2026-12-26-scan-library-design.md`
+- Scan library build plan: `docs/superpowers/plans/2026-12-26-scan-library.md`
 - User guide: `scanner/README.md`
 
 ```
@@ -55,8 +57,13 @@ scanner/
     report.py            report.json and report.txt
     viewer.py            self-contained WebGL viewer page
     pipeline.py          runs the stages in order
+    photos.py            a folder of photos as the source, instead of a video
+    inbox.py             what is waiting in a library's inbox, and whether it is ready
+    pack.py              pack.json, AI-BRIEFING.md and the thumbnail for a package
+    index_page.py        the library page, built from the pack.json files
+    library.py           one pass over the inbox; the watch loop
     cli.py               argument parsing and exit codes
-  tests/                 124 tests (100 fast, 24 slow)
+  tests/                 200 tests (174 fast, 26 slow)
 ```
 
 Dependencies: `numpy`, `opencv-python-headless >= 4.8`, `pycolmap >= 4.0`.
@@ -195,9 +202,10 @@ wall, three 18 cm markers at known positions, and a camera walking an
 ellipse at 150 cm height. A 360 degree sweep closes the loop exactly. A 250
 degree sweep leaves an 82.3 cm gap and one wall never filmed.
 
-Run from `scanner/`: `pytest -m "not slow"` (seconds) or `pytest` (about 3.5
-minutes cold, 1 minute with the cache in `.test-cache/`). One test opens the
-viewer in a real headless browser at phone size.
+Run from `scanner/`: `pytest -m "not slow"` (seconds) or `pytest` (about 4
+minutes cold, 2 minutes with the cache in `.test-cache/`). Two tests open a
+page in a real headless browser at phone size: the viewer and the library
+page.
 
 Measured on the synthetic room, 60 frames at 640x480, about 52 seconds:
 
@@ -236,6 +244,9 @@ not a forecast.
   pair to match, before mapping.
 - Touch handling in the viewer on a real phone.
 - Rooms that are not roughly convex.
+- The scan library on any real cloud drive, and opening its page from a
+  drive's phone app or website.
+- Scans of objects (see section 14).
 
 ## 10. Known small issues, deliberately left
 
@@ -267,12 +278,24 @@ not a forecast.
    recording video with ARCore depth and pose and a live preview; extra
    lenses with learned depth; a USB live link into Frank's house tour.
 
+5. **Object mode.** Frank wants to scan "anything", a car or a chair as well
+   as a room. Today an object scan is only labelled. A real object mode needs
+   its own coverage check (directions around the object, not out from the
+   camera path) and probably background masking. This is the next job after
+   the first real scans come through the library.
+6. **The model-building step.** The library produces packages for an AI to
+   build on. Nothing here does the building yet.
+
 ## 12. Open questions for Frank
 
 - His PC's operating system and graphics card (decides Part B).
 - Whether scans are for looking (a tour) or measuring (fitting furniture).
   That changes the thresholds only.
 - What the "house tour shell" is and what file format it loads.
+- What the next real thing to scan is: a room, a car, an object.
+- Which cloud drive the shared folder will live in.
+- What "filedex" is. Frank named it once as a place scans should go; it is
+  not a tool this project can see.
 
 ## 13. Rules for changing this code
 
@@ -282,3 +305,93 @@ not a forecast.
   saying so. When in doubt, report "not measured" with the reason.
 - Never guess scale.
 - Say plainly what was and was not verified.
+
+## 14. The shared scan library
+
+Frank's stated aim: he and a friend both scan, everything goes to one place,
+and he can see there that a scan was received. The scan is then "a map for
+an AI to further build upon".
+
+**How it works.** A folder in any cloud drive, shared between the people
+scanning and synced to the one PC that does the processing:
+
+```
+FOLDER/index.html           the page listing everything
+FOLDER/inbox/               drop a video or a folder of photos here
+FOLDER/library/<package>/   one folder per scan
+FOLDER/library/.inbox-state.json   sizes and first-seen times, for the waiting rule
+```
+
+`roomscan library FOLDER` does one pass; `--watch` repeats it every 30
+seconds (`--every`), until Ctrl-C. `--quiet-seconds` (default 60) is how
+long footage must sit unchanged before it is scanned.
+
+One pass:
+
+1. Creates `inbox/` and `library/`. Clears `*.partial` staging folders left
+   by an interrupted pass, first moving any footage inside back to the inbox.
+2. Lists the inbox (`inbox.list_items`). Names starting with `.`, and
+   `desktop.ini` and `Thumbs.db`, are skipped. A video is `.mp4 .mov .m4v
+   .avi .mkv .webm`; a folder is photos; a `.txt` with the same name is the
+   item's notes; `.tmp .part .crdownload .partial` are never ready; anything
+   else is "unknown".
+3. An item is ready when its newest file was modified at least 60 seconds
+   ago and its total size has not changed since the previous pass. A
+   timestamp in the future (a wrong clock) is ignored and the item is judged
+   by size and first-seen time instead.
+4. Each ready item is scanned into `library/<name>.partial/` while the
+   footage stays in the inbox. The page is rebuilt before each scan, so it
+   shows "being scanned now".
+5. The footage and notes are moved into the package's `source/`, the pack
+   files are written, and the folder is renamed to its final name:
+   `<date first seen>_<who>_<what>`, lower case, `-2`, `-3` when taken.
+6. Any failure still makes a package: an unusable video, a scan that could
+   not reconstruct, a file that is not footage ("not a video or a folder of
+   photos"), or an unexpected error ("unexpected error: Type: message").
+   A failed item is never retried on its own. To retry, move the footage
+   from `source/` back to the inbox.
+7. If the footage cannot be moved out of the inbox (held open by a sync
+   tool, disk full), the result is thrown away, the item stays waiting with
+   the reason shown, and the next pass scans it again.
+
+**Names and notes.** `Who - what.mp4` sets who and what; otherwise who is
+"unknown". The notes file takes `who =`, `what =`, `kind = room|object`,
+`dist A-B = CM` (repeatable) and `edge = CM`. Bad lines are skipped and
+recorded in the package as problems.
+
+**Photos** (`photos.py`): JPEG and PNG only, at least 10, all the same size
+and orientation, taken in name order. Up to 80 photos every pair is matched;
+above that, neighbours in name order. Drift is reported as "not measured:
+photos have no walk to compare". HEIC is not read, and the failure says so.
+
+**A package** adds to the scan's own outputs: `pack.json` (version 1: who,
+what, kind, source, received, scanned, status, failure, units, marks,
+frames placed and total, points, scale status, notes problems, file list),
+`AI-BRIEFING.md` (trust, files, axes and units, checks, not filmed, filmed
+but few points, not checked, notes problems), `thumb.jpg` (the middle frame,
+320 px) and `source/`. The briefing copies every mark from the report and
+never judges a scan itself. It says SCALE UNKNOWN in capitals when there is
+no usable tape distance, and warns that the coverage lists assume a room
+when the scan was sent as an object.
+
+**The page** (`index_page.py`) is one self-contained HTML file with no
+script and no outside resources, built only from the `pack.json` files and
+the inbox listing. Waiting items first, then scans newest first. A package
+whose `pack.json` is missing or broken is listed as UNREADABLE, not hidden.
+Every name is escaped.
+
+**Checked by running it:** the README's steps, followed as written with the
+real watcher at default settings: a 30-second synthetic video with a notes
+file became a package with 3 PASS and scale in centimetres; a 6-second clip
+became a package with 2 WARN and scale unknown; a PDF became a FAILED
+package; the inbox ended empty. That is one run on one synthetic room.
+
+**Limits to keep in mind.**
+
+- No lock: two PCs running the pass on one folder would both scan the same
+  footage.
+- A short video gives few frames: 3 are taken per second, so 6 seconds is
+  18 frames. The README asks for at least 30 seconds.
+- The page does not refresh itself.
+- `kind = object` changes nothing in the scan.
+- 60 seconds of quiet is a guess about how sync tools behave.
