@@ -15,6 +15,7 @@ from . import coverage as coverage_mod
 from . import drift as drift_mod
 from . import frames as frames_mod
 from . import markers as markers_mod
+from . import photos as photos_mod
 from . import ply, report, scale as scale_mod, sfm, viewer
 from .geometry import rotation_to_z_up
 
@@ -56,7 +57,9 @@ def _output_frame(closed: sfm.Solve, factor: float | None) -> tuple[float, np.nd
 def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed=None) -> dict:
     """Run the whole scan and return the report.
 
-    Raises frames.VideoError when the video cannot be used. A failed
+    `opts.video` is a video file, or a folder of photos.
+
+    Raises frames.VideoError when the video or photos cannot be used. A failed
     reconstruction does not raise: it returns a report with status "failed"
     and leaves only that report in the output folder.
 
@@ -72,8 +75,9 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
     common = dict(video_name=video.name, options=options, dists=opts.dists, edge_cm=opts.edge_cm)
     started = time.time()
 
-    if _precomputed is None and not video.is_file():
+    if _precomputed is None and not video.exists():
         raise frames_mod.VideoError(f"video not found: {video}")
+    from_photos = _precomputed is None and video.is_dir()
     out.mkdir(parents=True, exist_ok=True)
     for name in OWNED:
         target = out / name
@@ -100,11 +104,14 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
         frame_set = _precomputed.frames
         shutil.copytree(frame_set.dir, images)
     else:
-        log(f"[1/6] Reading frames from {video.name} ...")
+        log(f"[1/6] Reading {'photos' if from_photos else 'frames'} from {video.name} ...")
         try:
-            frame_set = frames_mod.extract_frames(
-                video, images, fps=opts.fps, max_frames=opts.max_frames, max_side=opts.max_side
-            )
+            if from_photos:
+                frame_set = photos_mod.import_photos(video, images, max_side=opts.max_side)
+            else:
+                frame_set = frames_mod.extract_frames(
+                    video, images, fps=opts.fps, max_frames=opts.max_frames, max_side=opts.max_side
+                )
         except frames_mod.VideoError:
             shutil.rmtree(out / "colmap", ignore_errors=True)
             if not any(out.iterdir()):
@@ -118,7 +125,13 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
     else:
         log(f"[2/6] Solving camera positions for {len(frame_set.names)} frames (the slow part) ...")
         try:
-            closed = sfm.solve(frame_set, work / "closed", loop=True, focal_factor=opts.focal_factor)
+            if from_photos:
+                closed = sfm.solve(
+                    frame_set, work / "closed", loop=False, focal_factor=opts.focal_factor,
+                    pairs=photos_mod.photo_pairs(len(frame_set.names)),
+                )
+            else:
+                closed = sfm.solve(frame_set, work / "closed", loop=True, focal_factor=opts.focal_factor)
         except sfm.ReconstructionFailed as exc:
             return fail(str(exc), frame_set)
         log(f"      placed {len(closed.names)} of {len(frame_set.names)} frames, {len(closed.points):,} points")
@@ -134,7 +147,10 @@ def run_scan(opts: ScanOptions, log: Callable[[str], None] = print, _precomputed
 
     # 4. the open solve: drift
     open_solve = None
-    if opts.skip_drift:
+    if from_photos:
+        drift = drift_mod.measure_drift(closed, None)
+        drift.note = "drift not measured: photos have no walk to compare"
+    elif opts.skip_drift:
         drift = drift_mod.measure_drift(closed, None)
         drift.note = "drift not measured: the second solve was skipped (--skip-drift)"
     else:

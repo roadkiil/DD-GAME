@@ -155,8 +155,18 @@ class Solve:
         return mean / norm if norm > 1e-9 else np.array([0.0, 0.0, 1.0])
 
 
-def solve(frame_set: FrameSet, work_dir: Path, loop: bool, focal_factor: float = FOCAL_FACTOR) -> Solve:
-    """Run COLMAP on the frames. loop=True is the closed solve, False the open one."""
+def solve(
+    frame_set: FrameSet,
+    work_dir: Path,
+    loop: bool,
+    focal_factor: float = FOCAL_FACTOR,
+    pairs: list[tuple[int, int]] | None = None,
+) -> Solve:
+    """Run COLMAP on the frames. loop=True is the closed solve, False the open one.
+
+    `pairs` replaces the usual walk-order matching, for frames that did not
+    come from a walk (a folder of photos). Loop links are then not counted.
+    """
     import pycolmap
 
     pycolmap.logging.minloglevel = 2  # errors only; COLMAP is very chatty
@@ -176,8 +186,9 @@ def solve(frame_set: FrameSet, work_dir: Path, loop: bool, focal_factor: float =
     extraction.use_gpu = False
     extraction.sift.max_num_features = 2000 if max(frame_set.size) < 800 else 4000
 
+    pair_list = pairs if pairs is not None else make_pairs(len(names), loop)
     pairs_file = work_dir / "pairs.txt"
-    pairs_file.write_text("\n".join(f"{names[i]} {names[j]}" for i, j in make_pairs(len(names), loop)))
+    pairs_file.write_text("\n".join(f"{names[i]} {names[j]}" for i, j in pair_list))
     pairing = pycolmap.ImportedPairingOptions()
     pairing.match_list_path = str(pairs_file)
     matching = pycolmap.FeatureMatchingOptions()
@@ -226,7 +237,7 @@ def solve(frame_set: FrameSet, work_dir: Path, loop: bool, focal_factor: float =
     colors = np.array([p.color for p in rec.points3D.values()], dtype=np.uint8).reshape(-1, 3)
 
     loop_links = None
-    if loop:
+    if loop and pairs is None:
         span = max(1, min(LOOP_SPAN, len(names) // 3))
         head, tail = set(names[:span]), set(names[-span:])
         loop_links = 0
