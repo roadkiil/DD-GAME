@@ -214,6 +214,33 @@ def build_report(
     }
 
 
+def not_checked_lines(report: dict) -> list[str]:
+    """What this scan could not check, in plain language. Empty when every check ran."""
+    scale = report["scale"]
+    not_checked = []
+    if scale["status"] == "unknown":
+        not_checked.append("scale: no usable tape distance, so the scan is in arbitrary units")
+    elif scale["status"] == "no_independent_check":
+        not_checked.append(
+            "scale accuracy: only one tape distance was usable, so there is no independent check on the scale"
+        )
+    for u in scale["unused"]:
+        a, b = u["pair"]
+        not_checked.append(f"tape distance {a}-{b} was not used: {u['reason']}")
+    for marker_id, n in scale["markers_rejected"].items():
+        not_checked.append(f"marker {marker_id} was seen in only {n} frame(s), too few to locate")
+    if scale["status"] != "unknown" and not scale["edge_checks"]:
+        not_checked.append("marker edge length: no --edge measurement was given")
+    if report["drift"]["drift"] is None:
+        not_checked.append(report["drift"]["note"])
+    if not report["drift"].get("ends_placed", True):
+        not_checked.append(
+            "the video's own first or last frame was not placed by the solver, so the end-to-start offset "
+            "and the words 'starting view' refer to the first and last frames that were placed"
+        )
+    return not_checked
+
+
 def render_text(report: dict) -> str:
     """The report in plain language. Works on a report read back from JSON."""
     video = report["inputs"]["video"]
@@ -271,27 +298,7 @@ def render_text(report: dict) -> str:
     lines.append("Filmed but few points (plain or shiny surfaces; filming again will not help)")
     lines += [f"  - {line}" for line in cov["few_points_summary"]] or ["  - nothing"]
 
-    not_checked = []
-    if scale["status"] == "unknown":
-        not_checked.append("scale: no usable tape distance, so the scan is in arbitrary units")
-    elif scale["status"] == "no_independent_check":
-        not_checked.append(
-            "scale accuracy: only one tape distance was usable, so there is no independent check on the scale"
-        )
-    for u in scale["unused"]:
-        a, b = u["pair"]
-        not_checked.append(f"tape distance {a}-{b} was not used: {u['reason']}")
-    for marker_id, n in scale["markers_rejected"].items():
-        not_checked.append(f"marker {marker_id} was seen in only {n} frame(s), too few to locate")
-    if scale["status"] != "unknown" and not scale["edge_checks"]:
-        not_checked.append("marker edge length: no --edge measurement was given")
-    if report["drift"]["drift"] is None:
-        not_checked.append(report["drift"]["note"])
-    if not report["drift"].get("ends_placed", True):
-        not_checked.append(
-            "the video's own first or last frame was not placed by the solver, so the end-to-start offset "
-            "and the words 'starting view' refer to the first and last frames that were placed"
-        )
+    not_checked = not_checked_lines(report)
     lines += ["", "Not checked"]
     lines += [f"  - {line}" for line in not_checked] or ["  - nothing: every check ran"]
     lines += ["", f"Drift detail: {report['drift']['note']}"] if report["drift"]["drift"] is not None else []
