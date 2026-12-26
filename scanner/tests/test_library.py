@@ -1,3 +1,4 @@
+import dataclasses
 import json
 import os
 import shutil
@@ -7,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from roomscan import cli, frames, library
+from roomscan import cli, frames, library, pipeline
 from test_pack import toy_report
 
 NOW = datetime(2026, 12, 27, 12, 0).timestamp()
@@ -307,7 +308,12 @@ def test_real_video_dropped_in_the_inbox_ends_up_viewable(tmp_path, scene_full):
     old = video.stat().st_mtime - 3600
     os.utime(video, (old, old))
     os.utime(notes, (old, old))
-    result = library.run_pass(folder, log=lambda _: None)
+
+    def real_scan(opts, log=print):
+        # the test video is 6 seconds long; take every frame, as the other end-to-end tests do
+        return pipeline.run_scan(dataclasses.replace(opts, fps=10), log=log)
+
+    result = library.run_pass(folder, log=lambda _: None, scan=real_scan)
     assert len(result["scanned"]) == 1 and result["failed"] == []
     pack = folder / "library" / result["scanned"][0]
     m = json.loads((pack / "pack.json").read_text(encoding="utf-8"))
